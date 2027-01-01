@@ -1,6 +1,6 @@
 // Educated first guesses for a new layer: look at what the current patch is still
 // missing and describe it as a few pitch tracks and a few noise bands.
-import { SR, unitsFromLayer } from './synth.js';
+import { LAYERS, SR, unitsFromLayer } from './synth.js';
 import { Spectrum } from './dsp.js';
 import { normal } from './cma.js';
 
@@ -54,7 +54,9 @@ function span(level) {
   let a = peak, b = peak;
   while (a > 0 && level[a - 1] > level[peak] * 0.1) a--;
   while (b < level.length - 1 && level[b + 1] > level[peak] * 0.05) b++;
-  return { a, b: Math.max(b, a + 2), peak };
+  // At least three frames, without running off the end.
+  b = Math.min(level.length - 1, Math.max(b, a + 2));
+  return { a: Math.min(a, b - 2), b, peak };
 }
 
 const median = v => Float32Array.from(v).sort()[v.length >> 1];
@@ -101,7 +103,10 @@ export function guesses(target, current, count, rnd) {
   const left = magnitudes(target, frames), have = magnitudes(current, frames);
   for (let i = 0; i < left.length; i++) left[i] = Math.max(0, left[i] - have[i]);
   const list = [];
-  const add = (layer, sigma) => list.push({ kind: layer.kind, x: unitsFromLayer(layer), sigma });
+  const add = (layer, sigma) => {
+    const x = unitsFromLayer(layer);
+    if (x.every(Number.isFinite)) list.push({ kind: layer.kind, x, sigma });
+  };
 
   // Noise, steered by where the missing energy sits.
   const energy = new Float32Array(frames), centre = new Float32Array(frames);
@@ -139,6 +144,7 @@ export function guesses(target, current, count, rnd) {
   }
   add({ ...noise, q: 6, mode: 1 }, 0.15);
 
+  if (!list.length) list.push({ kind: 'noise', x: LAYERS.noise.map(() => 0.5), sigma: 0.2 });
   // Fill up with shaken copies.
   for (let i = 0, base = list.length; list.length < count; i++) {
     const g = list[i % base];

@@ -1,9 +1,11 @@
 // The plan: add layers one at a time, each from many starting points, then refine them all together.
-import { SR, layerFromUnits, render, renderLayer } from './synth.js';
+import { renderLayer } from './synth.js';
 import { encode, quantize } from './codec.js';
 import { Comparer } from './dsp.js';
-import { guesses } from './guess.js';
 import { random } from './cma.js';
+
+// Lets a click on Stop, or the time limit, get a turn between pieces of work.
+const breathe = () => new Promise(ok => setTimeout(ok));
 
 const WORTH_IT = 0.985; // a new layer has to cut the error by at least 1.5 %
 
@@ -35,7 +37,7 @@ export async function fit(samples, { seconds = 20, maxLayers = 5, from, signal, 
   const began = performance.now();
   const clock = () => (performance.now() - began) / 1000;
   const state = { patch: null, code: '', match: 0, evals: 0, elapsed: 0, seconds, stage: 'sketch', layers: 0 };
-  const report = () => ({ ...state, elapsed: Math.min(seconds, clock()) });
+  const report = () => ({ ...state, elapsed: clock() });
   if (!samples.length || signal?.aborted) return report();
 
   const comparer = new Comparer(samples), rnd = random(seed);
@@ -56,7 +58,8 @@ export async function fit(samples, { seconds = 20, maxLayers = 5, from, signal, 
     }
   };
 
-  if (from?.length) offer(from);
+  const initial = from?.slice(0, maxLayers) ?? [];
+  if (initial.length) offer(initial);
 
   const pool = [], threads = [];
   let halt, over = false;
@@ -88,12 +91,17 @@ export async function fit(samples, { seconds = 20, maxLayers = 5, from, signal, 
   const plan = async () => {
     // Up to half the time goes on finding layers, split between up to maxLayers rounds.
     const round = seconds * 500 / maxLayers;
-    let patch = from?.slice(0, maxLayers) ?? [], loss = patch.length ? score(patch) : 1;
-    while (patch.length < maxLayers) {
+    let patch = initial, loss = patch.length ? score(patch) : 1;
+    while (patch.length < maxLayers && !over) {
       const index = patch.length;
-      const ideas = guesses(samples, render(patch, samples.length / SR), 40, rnd)
-        .map(g => ({ patch: [...patch, layerFromUnits(g.kind, g.x)], sigma: g.sigma }));
-      for (const idea of ideas) idea.loss = score(idea.patch);
+      const { ideas } = await pool[0].run({ guess: { patch, count: 40, seed: nextSeed() } });
+      const unscored = ideas.slice();
+      await Promise.all(pool.map(async w => {
+        for (let idea; (idea = unscored.shift());) {
+          idea.loss = (await w.run({ score: idea.patch })).loss;
+          state.evals++;
+        }
+      }));
       ideas.sort((x, y) => x.loss - y.loss);
       const grown = await spread(ideas.slice(0, pool.length), idea => ({ ...idea, free: [index], ms: round * 0.5 }));
       // Keep the best few, and let every layer move to make room for the new one.
@@ -105,7 +113,7 @@ export async function fit(samples, { seconds = 20, maxLayers = 5, from, signal, 
     if (!patch.length) return;
 
     state.stage = 'polish';
-    for (let turn = 0; ; turn++) {
+    for (let turn = 0; !over; turn++) {
       // Long enough for a few hundred tries each, however fast this machine is.
       const ms = Math.max(200, Math.min(seconds * 100, 250 * clock() * 1000 * pool.length / state.evals));
       const results = await spread([patch], (p, i) => {
@@ -119,6 +127,7 @@ export async function fit(samples, { seconds = 20, maxLayers = 5, from, signal, 
       for (const r of results) {
         if (r.loss >= loss && r !== results[0]) continue;
         const mixed = patch.map((l, i) => JSON.stringify(r.patch[i]) === JSON.stringify(before[i]) ? l : r.patch[i]);
+        await breathe();
         const mixedLoss = score(mixed);
         if (mixedLoss < loss) { patch = mixed; loss = mixedLoss; }
       }

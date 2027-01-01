@@ -27,3 +27,20 @@ test('mel frames respond to sound and stay normalized', () => {
   assert.ok(Math.max(...data.slice(0,bands*3)) > Math.max(...data.slice(-bands*3)));
   assert.deepEqual(melSpectrogram(x).data, data);
 });
+
+test('a stray click, an offset or a bad sample does not hide the sound', () => {
+  for (const rate of [8000, 32000, 96000]) {
+    const x = Float32Array.from({ length: 6 * rate }, (_, i) =>
+      0.05 + (i >= 5 * rate ? 0.3 * Math.sin(2 * Math.PI * 440 * i / rate) : 0));
+    x[0] = 1;
+    x[5.5 * rate] = NaN;
+    const seconds = prepare(x, rate).length / 32000;
+    assert.ok(Math.abs(seconds - 1) < 0.05, `${rate} Hz kept ${seconds} s`);
+  }
+});
+
+test('a constant offset alone is silence at every rate', () => {
+  for (const rate of [8000, 32000, 44100, 96000]) {
+    assert.equal(prepare(new Float32Array(rate).fill(0.05), rate).length, 0);
+  }
+});

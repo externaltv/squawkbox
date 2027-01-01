@@ -198,35 +198,52 @@ function resample(x, from, to) {
   return out;
 }
 
+/** Loudness (RMS) in 5 ms blocks, so one stray sample does not count as sound. */
+function blocks(x, size) {
+  const level = new Float64Array(Math.ceil(x.length / size));
+  for (let i = 0; i < x.length; i++) level[Math.floor(i / size)] += x[i] * x[i] / size;
+  return level.map(Math.sqrt);
+}
+
+/** First and last block of the sound. A lone click long before the real sound is skipped. */
+function findSound(level) {
+  const gate = level.reduce((m, v) => Math.max(m, v), 0) * 0.01;
+  if (!(gate > 1e-6)) return null;
+  const runs = [];
+  level.forEach((v, i) => {
+    if (v <= gate) return;
+    const run = runs.at(-1);
+    if (run && i - run.last < 50) { run.last = i; run.energy += v * v; }
+    else runs.push({ first: i, last: i, energy: v * v });
+  });
+  while (runs.length > 1 && runs[0].last - runs[0].first < 3 && runs.slice(1).some(r => r.energy > runs[0].energy)) runs.shift();
+  return { first: runs[0].first, last: runs.at(-1).last };
+}
+
 /**
  * Get a mono recording ready for fitting: resample to SR, cut silence from both ends,
  * shorten to MAX_SECONDS and bring the peak to 0.9. Silence comes back as an empty array.
  */
 export function prepare(samples, sampleRate) {
-  // Long recordings: find where the sound starts before doing the expensive part.
-  let loudest = 0;
-  for (const v of samples) if (Math.abs(v) > loudest) loudest = Math.abs(v);
-  if (!(loudest > 1e-4)) return new Float32Array(0);
-  let begin = 0;
-  while (Math.abs(samples[begin]) < loudest * 0.01) begin++;
-  begin = Math.max(0, begin - Math.round(sampleRate * 0.02));
-  const x = resample(samples.subarray(begin, begin + Math.ceil((MAX_SECONDS + 0.1) * sampleRate)), sampleRate, SR);
-
+  const clean = Float32Array.from(samples, v => Number.isFinite(v) ? v : 0);
+  // Remove any constant offset first: resampling would turn its edges into clicks.
   let mean = 0;
-  for (const v of x) mean += v / x.length;
-  // Loudness in 5 ms blocks, so one stray sample does not count as sound.
-  const block = SR / 200, level = [];
-  for (let i = 0; i < x.length; i += block) {
-    let e = 0;
-    for (let j = i; j < Math.min(x.length, i + block); j++) e += (x[j] - mean) ** 2;
-    level.push(Math.sqrt(e / block));
-  }
-  const gate = Math.max(...level) * 0.01;
-  if (!(gate > 1e-7)) return new Float32Array(0);
-  const first = level.findIndex(v => v > gate), last = level.findLastIndex(v => v > gate);
-  const out = x.slice(first * block, Math.min(x.length, (last + 1) * block, first * block + MAX_SECONDS * SR));
+  for (const v of clean) mean += v / clean.length;
+  for (let i = 0; i < clean.length; i++) clean[i] -= mean;
+
+  const size = Math.max(1, Math.round(sampleRate / 200));
+  const found = findSound(blocks(clean, size));
+  if (!found) return new Float32Array(0);
+  const from = Math.max(0, found.first - 2) * size;
+  const to = Math.min(clean.length, (found.last + 3) * size, from + Math.ceil((MAX_SECONDS + 0.1) * sampleRate));
+  const x = resample(clean.subarray(from, to), sampleRate, SR);
+
+  const block = SR / 200, sound = findSound(blocks(x, block));
+  if (!sound) return new Float32Array(0);
+  const start = sound.first * block;
+  const out = x.slice(start, Math.min(x.length, (sound.last + 1) * block, start + MAX_SECONDS * SR));
   let peak = 1e-9;
-  for (let i = 0; i < out.length; i++) { out[i] -= mean; peak = Math.max(peak, Math.abs(out[i])); }
+  for (const v of out) peak = Math.max(peak, Math.abs(v));
   // A few milliseconds of fade hide the cut if the sound had to be shortened.
   const fade = Math.min(out.length, 128);
   for (let i = 0; i < out.length; i++) out[i] *= 0.9 / peak * Math.min(1, (out.length - i) / fade);

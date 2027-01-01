@@ -1,7 +1,8 @@
 // One unit of search work. Runs inside a worker and knows nothing about the overall plan.
-import { LAYERS, layerFromUnits, renderLayer, unitsFromLayer } from './synth.js';
+import { LAYERS, SR, layerFromUnits, render, renderLayer, unitsFromLayer } from './synth.js';
 import { Comparer } from './dsp.js';
-import { cma } from './cma.js';
+import { cma, random } from './cma.js';
+import { guesses } from './guess.js';
 
 const size = kind => LAYERS[kind].length;
 
@@ -15,8 +16,22 @@ const steps = (kind, bold) => LAYERS[kind].map(([name]) => (STEP[kind][name] ?? 
 
 export class Searcher {
   constructor(target) {
+    this.target = target;
     this.comparer = new Comparer(target);
     this.buffer = new Float32Array(this.comparer.total);
+  }
+
+  /** Starting points for one more layer on top of `patch`. */
+  guess({ patch, count, seed }) {
+    const now = render(patch, this.target.length / SR);
+    return guesses(this.target, now, count, random(seed))
+      .map(g => ({ patch: [...patch, layerFromUnits(g.kind, g.x)], sigma: g.sigma }));
+  }
+
+  score(patch) {
+    this.buffer.fill(0);
+    patch.forEach((l, i) => renderLayer(l, this.buffer, i));
+    return this.comparer.loss(this.buffer) + this.comparer.overrun(patch);
   }
 
   /**

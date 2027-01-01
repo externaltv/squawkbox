@@ -334,6 +334,7 @@ function playOriginal() {
     stopAnyPlayback();
     return;
   }
+  stopPlayback(); // before the new state is set, because it clears the old one
   variationsDeck.setPlayingIndex(-1);
   state.playbackMode = 'target';
   state.playheadTrack = 'target';
@@ -362,6 +363,7 @@ function playRecreation({ isAuto = false } = {}) {
     stopAnyPlayback();
     return;
   }
+  stopPlayback(); // before the new state is set, because it clears the old one
   variationsDeck.setPlayingIndex(-1);
   state.playbackMode = 'recreation';
   state.playheadTrack = 'recreation';
@@ -390,6 +392,7 @@ function playQuickAB() {
     stopAnyPlayback();
     return;
   }
+  stopPlayback(); // before the new state is set, because it clears the old one
   variationsDeck.setPlayingIndex(-1);
   state.playbackMode = 'ab';
   state.playheadTrack = 'target';
@@ -427,6 +430,7 @@ const variationsDeck = createVariationsDeck({
   rerollBtn: els.rerollBtn,
   onPlay(item, index) {
     if (state.recording) return;
+    stopPlayback();
     state.playbackMode = 'variation';
     state.playheadTrack = null;
     state.playheadSeconds = null;
@@ -578,7 +582,9 @@ async function runFit({ budgetSeconds, keepBest }) {
   if (!state.targetSamples) return;
   cancelFit();
 
-  const priorBest = keepBest && state.bestFit ? { ...state.bestFit, patch: clonePatch(state.bestFit.patch) } : null;
+  // A result with more layers than the chosen detail allows cannot be kept or built on.
+  const fits = state.bestFit && state.bestFit.patch.length <= detailLayers();
+  const priorBest = keepBest && fits ? { ...state.bestFit, patch: clonePatch(state.bestFit.patch) } : null;
   const controller = new AbortController();
   state.fitController = controller;
   state.fitting = true;
@@ -765,19 +771,45 @@ function loadTargetAudio(rawSamples, sampleRate, sourceName, rawDuration) {
   els.metricEvals.textContent = '0';
 
   applyPatch(null);
+  updateUrlHash(''); // the old link no longer describes what is on screen
   redrawScope();
   updateTransportButtons();
   runFit({ budgetSeconds: INITIAL_BUDGET, keepBest: false });
 }
 
+// Files, samples, recordings and links can all finish loading late. Each one claims the
+// stage when it starts, and gives up if something newer has claimed it since.
+let sourceClaim = 0;
+
+function claimSource() {
+  const mine = ++sourceClaim;
+  if (state.recorder) state.recorder.cancel();
+  resetRecordControls();
+  return () => mine !== sourceClaim;
+}
+
+function resetRecordControls() {
+  state.recording = false;
+  state.recorder = null;
+  els.recordBtn.disabled = false;
+  els.recordBtn.setAttribute('aria-pressed', 'false');
+  els.recordBtnLabel.textContent = 'Record mic';
+  els.recordMeterFill.style.width = '0%';
+  els.recordTime.textContent = `0.0 / ${MAX_RECORD_SECONDS.toFixed(1)} s`;
+  if (!state.fitting) setAppStatus('ready', 'Ready');
+  updateTransportButtons();
+}
+
 async function handleAudioFile(file) {
   if (!file) return;
+  const isStale = claimSource();
   clearActiveSample();
   clearNotice();
   let buf;
   try {
     buf = await file.arrayBuffer();
   } catch {
+    if (isStale()) return;
     showNotice('Could not read that file.', 'error');
     return;
   }
@@ -785,9 +817,11 @@ async function handleAudioFile(file) {
   try {
     decoded = await decodeAudioArrayBuffer(buf);
   } catch {
+    if (isStale()) return;
     showNotice('Could not decode that audio file. Try WAV, MP3, OGG, or M4A.', 'error');
     return;
   }
+  if (isStale()) return;
   loadTargetAudio(decoded.samples, decoded.sampleRate, file.name || 'Audio file', decoded.duration);
 }
 
@@ -797,6 +831,7 @@ async function toggleRecording() {
     return;
   }
 
+  const isStale = claimSource();
   cancelFit();
   clearActiveSample();
   clearNotice();
@@ -804,6 +839,7 @@ async function toggleRecording() {
 
   const rec = await startMicRecording({
     maxSeconds: MAX_RECORD_SECONDS,
+    isCancelled: isStale,
     onLevel(level) {
       els.recordMeterFill.style.width = `${Math.round(level * 100)}%`;
     },
@@ -811,31 +847,18 @@ async function toggleRecording() {
       els.recordTime.textContent = `${sec.toFixed(1)} / ${MAX_RECORD_SECONDS.toFixed(1)} s`;
     },
     onComplete({ samples, sampleRate, duration }) {
-      state.recording = false;
-      state.recorder = null;
-      els.recordBtn.disabled = false;
-      els.recordBtn.setAttribute('aria-pressed', 'false');
-      els.recordBtnLabel.textContent = 'Record mic';
-      els.recordMeterFill.style.width = '0%';
-      els.recordTime.textContent = `0.0 / ${MAX_RECORD_SECONDS.toFixed(1)} s`;
-      setAppStatus('ready', 'Ready');
-      updateTransportButtons();
+      if (isStale()) return;
+      resetRecordControls();
       loadTargetAudio(samples, sampleRate, 'Microphone recording', duration);
     },
     onError(message) {
-      state.recording = false;
-      state.recorder = null;
-      els.recordBtn.disabled = false;
-      els.recordBtn.setAttribute('aria-pressed', 'false');
-      els.recordBtnLabel.textContent = 'Record mic';
-      els.recordMeterFill.style.width = '0%';
-      setAppStatus('idle', 'Ready');
-      updateTransportButtons();
+      if (isStale()) return;
+      resetRecordControls();
       showNotice(message, 'error');
     },
   });
 
-  if (rec) {
+  if (rec && !isStale()) {
     state.recording = true;
     state.recorder = rec;
     els.recordBtn.disabled = false;
@@ -897,6 +920,7 @@ async function loadSamplesIndex() {
       }
 
       btn.addEventListener('click', async () => {
+        const isStale = claimSource();
         clearNotice();
         clearActiveSample();
         state.activeSampleFile = item.file;
@@ -910,8 +934,10 @@ async function loadSamplesIndex() {
           if (!audioRes.ok) throw new Error('Sample file could not be loaded.');
           const buf = await audioRes.arrayBuffer();
           const decoded = await decodeAudioArrayBuffer(buf);
+          if (isStale()) return;
           loadTargetAudio(decoded.samples, decoded.sampleRate, item.name.trim(), decoded.duration);
         } catch {
+          if (isStale()) return;
           showNotice(`Could not load sample "${item.name.trim()}".`, 'error');
         }
       });
@@ -945,6 +971,7 @@ function loadFromHash() {
     return true;
   }
 
+  claimSource();
   cancelFit();
   stopAnyPlayback();
   clearActiveSample();
@@ -986,7 +1013,10 @@ async function copyTextWithFeedback(text, button, doneLabel = 'Copied') {
     document.body.append(ta);
     ta.select();
     try {
-      document.execCommand('copy');
+      if (!document.execCommand('copy')) {
+        showNotice('Your browser blocked copying. Select the text and copy it yourself.', 'error');
+        return;
+      }
     } finally {
       ta.remove();
     }

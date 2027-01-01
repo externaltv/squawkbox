@@ -4,6 +4,8 @@ import { spawnSync } from 'node:child_process';
 import { prepare } from '../src/dsp.js';
 import { fit } from '../src/fit.js';
 import { decode } from '../src/codec.js';
+import { guesses } from '../src/guess.js';
+import { random } from '../src/cma.js';
 import { SR } from '../src/synth.js';
 
 const tone = prepare(Float32Array.from({length: 6400}, (_,i) =>
@@ -12,7 +14,7 @@ const tone = prepare(Float32Array.from({length: 6400}, (_,i) =>
 function check(p) {
   assert.ok(p.match >= 0 && p.match <= 1);
   assert.ok(p.stage === 'sketch' || p.stage === 'polish');
-  assert.ok(p.elapsed >= 0 && p.elapsed <= p.seconds);
+  assert.ok(p.elapsed >= 0 && p.elapsed <= p.seconds + 0.5);
   if (p.patch) {
     assert.deepEqual(decode(p.code),p.patch);
     assert.equal(p.layers,p.patch.length);
@@ -83,4 +85,28 @@ test('a run that ends while workers are starting leaves nothing running', () => 
   const { status, signal } = spawnSync(process.execPath, ['--input-type=module', '-e', script], { timeout: 15000 });
   assert.equal(signal, null, 'Node was still running after 15 s');
   assert.equal(status, 0);
+});
+
+test('a starting patch is cut down to maxLayers', async () => {
+  const layer = decode((await fit(tone, { seconds: 0.5, workers: 1, maxLayers: 1 })).code)[0];
+  const result = await fit(tone, { seconds: 0.3, workers: 1, maxLayers: 3, from: Array(5).fill(layer) });
+  assert.ok(result.layers > 0 && result.layers <= 3);
+});
+
+test('a four second sound does not hold up a short time limit', async () => {
+  const long = Float32Array.from({ length: 4 * SR }, (_, i) => Math.sin(i / 10));
+  let last = performance.now(), gap = 0;
+  const beat = setInterval(() => { const now = performance.now(); gap = Math.max(gap, now - last); last = now; }, 5);
+  await fit(long, { seconds: 1, workers: 1 });
+  clearInterval(beat);
+  assert.ok(gap < 500, `blocked for ${Math.round(gap)} ms`);
+});
+
+test('first guesses are always usable numbers', () => {
+  const target = new Float32Array(1024), current = new Float32Array(1024);
+  target[1023] = 1;
+  current[895] = 1.1;
+  const ideas = guesses(target, current, 40, random(1));
+  assert.equal(ideas.length, 40);
+  for (const { x } of ideas) assert.ok(x.every(v => v >= 0 && v <= 1));
 });

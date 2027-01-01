@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { render, SR, MAX_SECONDS, KINDS, LAYERS, fromUnit, toUnit } from '../src/synth.js';
+import { render, renderLayer, SR, MAX_SECONDS, KINDS, LAYERS, fromUnit, toUnit } from '../src/synth.js';
+import { decode } from '../src/codec.js';
 import { patches } from './helpers.js';
 
 test('unit conversions invert each other', () => {
@@ -25,4 +26,11 @@ test('repeatable tone and seeded noise', () => {
     assert.ok(x.some(v => v !== 0));
     assert.deepEqual(render([layer]), x);
   }
+});
+
+test('no layer plays past the length limit, whatever the buffer', () => {
+  const patch = decode('1t' + '_'.repeat(36)), long = new Float32Array(5 * SR);
+  patch.forEach((l, i) => renderLayer(l, long, i));
+  assert.ok(long.subarray(4 * SR).every(v => v === 0));
+  assert.deepEqual(long.slice(0, render(patch).length), render(patch));
 });

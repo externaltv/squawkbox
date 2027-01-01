@@ -86,7 +86,7 @@ function sine(x) {
 export function renderLayer(l, out, index = 0) {
   const first = Math.round(l.start * SR);
   const life = l.attack + l.hold + l.decay;
-  const n = Math.min(out.length - first, Math.floor(life * SR));
+  const n = Math.min(Math.min(out.length, MAX_SECONDS * SR) - first, Math.floor(life * SR));
   if (n <= 0) return;
   const tone = l.kind === 'tone';
   const a = Math.log2(l.f0), b = Math.log2(l.f1), c = Math.log2(l.f2);

@@ -231,7 +231,9 @@ class CaptureProcessor extends AudioWorkletProcessor {
 registerProcessor('squawkbox-capture', CaptureProcessor);
 `;
 
-export async function startMicRecording({ maxSeconds = 3, onLevel, onTime, onComplete, onError }) {
+const workletReady = new WeakSet();
+
+export async function startMicRecording({ maxSeconds = 3, isCancelled = () => false, onLevel, onTime, onComplete, onError }) {
   stopPlayback();
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -260,15 +262,25 @@ export async function startMicRecording({ maxSeconds = 3, onLevel, onTime, onCom
     return null;
   }
 
-  let ctx;
+  // From here on the microphone is live, so every way out has to switch it off.
+  const release = () => stream.getTracks().forEach((t) => t.stop());
   try {
-    ctx = await ensureAudioContext();
+    const recorder = isCancelled() ? null : await capture(stream, release, { maxSeconds, onLevel, onTime, onComplete });
+    if (recorder && isCancelled()) {
+      recorder.cancel();
+      return null;
+    }
+    if (!recorder) release();
+    return recorder;
   } catch {
-    stream.getTracks().forEach((t) => t.stop());
+    release();
     onError('Could not start audio input.');
     return null;
   }
+}
 
+async function capture(stream, release, { maxSeconds, onLevel, onTime, onComplete }) {
+  const ctx = await ensureAudioContext();
   const source = ctx.createMediaStreamSource(stream);
   const analyser = ctx.createAnalyser();
   analyser.fftSize = 512;
@@ -286,7 +298,6 @@ export async function startMicRecording({ maxSeconds = 3, onLevel, onTime, onCom
   let workletUrl = null;
   let stopped = false;
   let rafId = 0;
-  const startedAt = performance.now();
 
   const cleanup = () => {
     if (rafId) {
@@ -323,7 +334,7 @@ export async function startMicRecording({ maxSeconds = 3, onLevel, onTime, onCom
       URL.revokeObjectURL(workletUrl);
       workletUrl = null;
     }
-    stream.getTracks().forEach((t) => t.stop());
+    release();
   };
 
   const finish = () => {
@@ -349,9 +360,12 @@ export async function startMicRecording({ maxSeconds = 3, onLevel, onTime, onCom
   let usedWorklet = false;
   if (ctx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
     try {
-      const blob = new Blob([WORKLET_CODE], { type: 'application/javascript' });
-      workletUrl = URL.createObjectURL(blob);
-      await ctx.audioWorklet.addModule(workletUrl);
+      if (!workletReady.has(ctx)) { // a processor can only be registered once per context
+        const blob = new Blob([WORKLET_CODE], { type: 'application/javascript' });
+        workletUrl = URL.createObjectURL(blob);
+        await ctx.audioWorklet.addModule(workletUrl);
+        workletReady.add(ctx);
+      }
       const node = new AudioWorkletNode(ctx, 'squawkbox-capture');
       node.port.onmessage = (ev) => {
         if (stopped) return;
@@ -388,6 +402,7 @@ export async function startMicRecording({ maxSeconds = 3, onLevel, onTime, onCom
     captureNode = proc;
   }
 
+  const startedAt = performance.now();
   const updateMeter = () => {
     if (stopped) return;
     const elapsed = (performance.now() - startedAt) / 1000;

@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { decodeWav } from '../src/wav.js';
-import { prepare } from '../src/dsp.js';
+import { Comparer, prepare } from '../src/dsp.js';
 import { fit } from '../src/fit.js';
 import { decode } from '../src/codec.js';
 import { render } from '../src/synth.js';
@@ -27,4 +27,8 @@ for (const {file} of JSON.parse(await readFile(new URL('index.json',dir),'utf8')
   });
 }
 console.table(results.map(({code,...row}) => row));
-await writeFile(new URL('results.json',import.meta.url), JSON.stringify({seconds,results},null,2) + '\n');
+// How well one burst of white noise matches another: the practical ceiling for noisy sounds.
+const burst = () => Float32Array.from({length: 32000}, () => Math.random() - 0.5);
+const noiseCeiling = round(Array.from({length: 10}, () => 1 - new Comparer(burst()).loss(burst())).reduce((a,b) => a+b) / 10);
+console.log('Noise against other noise:', noiseCeiling);
+await writeFile(new URL('results.json',import.meta.url), JSON.stringify({seconds,noiseCeiling,results},null,2) + '\n');

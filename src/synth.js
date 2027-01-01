@@ -91,9 +91,10 @@ export function renderLayer(l, out, index = 0) {
   const tone = l.kind === 'tone';
   const a = Math.log2(l.f0), b = Math.log2(l.f1), c = Math.log2(l.f2);
   const jump = tone ? l.jump / 12 : 0;
-  const drive = tone ? 40 * l.drive * l.drive * l.drive : 0;
+  const drive = tone ? 150 * l.drive ** 4 : 0;
   const crush = tone ? 1 : Math.round(l.crush);
   const release = l.attack + l.hold;
+  const { fmRatio, mode } = l, damp = tone ? 0 : 1 / l.q;
   const level = t => l.gain * (t < l.attack ? t / l.attack
     : t < release ? 1
     : t < life ? Math.pow(1 - (t - release) / l.decay, l.curve) : 0);
@@ -117,13 +118,13 @@ export function renderLayer(l, out, index = 0) {
         fmSlope = (l.fm1 - l.fm0) / (2 * Math.PI * life * SR);
       } else {
         const g = Math.tan(Math.PI * freq / SR);
-        g1 = 1 / (1 + g * (g + 1 / l.q)); g2 = g * g1; g3 = g * g2;
+        g1 = 1 / (1 + g * (g + damp)); g2 = g * g1; g3 = g * g2;
       }
     }
     let s;
     if (tone) {
       phase += step;
-      mod += step * l.fmRatio;
+      mod += step * fmRatio;
       s = sine(fm > 1e-4 ? phase + fm * sine(mod) : phase);
       s = s * (1 + drive) / (1 + drive * Math.abs(s));
       fm += fmSlope;
@@ -136,7 +137,7 @@ export function renderLayer(l, out, index = 0) {
       // Trapezoidal state-variable filter: stays stable under fast sweeps.
       const v3 = held - low, v1 = g1 * band + g2 * v3, v2 = low + g2 * band + g3 * v3;
       band = 2 * v1 - band; low = 2 * v2 - low;
-      s = v2 + (v1 / l.q - v2) * l.mode;
+      s = v2 + (v1 * damp - v2) * mode;
     }
     out[first + i] += s * env;
     env += slope;

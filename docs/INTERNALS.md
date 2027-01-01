@@ -25,8 +25,9 @@ Audio is always mono `Float32Array` at `SR` (32000 Hz). Play it with
 
 ```js
 const result = await fit(samples, {
-  seconds: 15,             // time budget
-  maxLayers: 4,
+  seconds: 20,             // time budget
+  maxLayers: 5,            // 1 to 8
+  from: patch,             // optional: carry on from an earlier result
   signal,                  // AbortSignal; aborting resolves with the best so far
   onProgress(p) {},        // about 10 times a second
 });

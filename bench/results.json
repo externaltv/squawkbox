@@ -1,0 +1,113 @@
+{
+  "seconds": 20,
+  "results": [
+    {
+      "file": "coin.wav",
+      "match": 0.8236,
+      "independent": 0.9485,
+      "silence": 0,
+      "noise": 0.4547,
+      "layers": 5,
+      "chars": 186,
+      "wavBytes": 35244,
+      "evals": 28081,
+      "code": "1t18AAdPG5t7fakokNkUTiDvh11fKbYwAABmAAtpUCWZDI_q9e4v2v2v99UA6fmfmgJY-AVCkAAt3IAAKwN_XGolkekIkbtSEwbTgIZQZnUAAADAts-CXZvAMgOiYoqosoPbHCAQ8gofyVTAADkE_to1AAYxe5eVW7rrrfl3jkSrD5augHM7DxGCFp"
+    },
+    {
+      "file": "laser.wav",
+      "match": 0.8706,
+      "independent": 0.9835,
+      "silence": 0,
+      "noise": 0.4182,
+      "layers": 5,
+      "chars": 186,
+      "wavBytes": 26924,
+      "evals": 35411,
+      "code": "1t1OAkV3C3utcWpyTvO5YyFqaBdXaLahGOA1Git5dAAJkFMZwVwr_sUmUADAFapfsa3YkEHFLEKtbzAWivLqOBUjrrqrmTIpLHWzhyeSWtANHhGztIdBgG5I_PGdEs_tksJc3Jnl1fyYEceGxDIEutnaAAYXYJN8tvrxq_nmngEKo_SDJAYcAAC4I7"
+    },
+    {
+      "file": "blast.wav",
+      "match": 0.8168,
+      "independent": 0.9414,
+      "silence": 0,
+      "noise": 0.9299,
+      "layers": 5,
+      "chars": 180,
+      "wavBytes": 64044,
+      "evals": 15170,
+      "code": "1ny_AAPIjZ1ClB_Q7o5nusKfrvAAf-CJtuEAAX4K5yihQL2MsG6BhI_cUg7qjZbAAClAztcYAGM9Ka0qfU_____wVMDvrAfKdtdoH2EXIHttCAASpAArKlbq_404CbNCMSVnSc6fb_EXDdKtwTAAFENRCwy7F1BuG6UlWiRUk60ZjpUhW_HO"
+    },
+    {
+      "file": "bell.wav",
+      "match": 0.7647,
+      "independent": 0.8513,
+      "silence": 0,
+      "noise": 0.6053,
+      "layers": 5,
+      "chars": 180,
+      "wavBytes": 63610,
+      "evals": 16048,
+      "code": "1tjfAFdiQl2Pc_0p0f0DzvAAapgZgAaPDMCbDJtXCAAq1BG1lQFrAq8q8AAAAf5gWXIZVCHGUA7toBAAh1WLtZrK7C7U7lsoOSS8gBUYU7KyPBG_tjUAjdbXjKUBzhr4ArjV_GwqufdXEPVhUaIngneHAAawFigsP-5b1r7jH2AASbd5-bM6"
+    },
+    {
+      "file": "door.wav",
+      "match": 0.6237,
+      "independent": 0.8742,
+      "silence": 0,
+      "noise": 0.7641,
+      "layers": 5,
+      "chars": 180,
+      "wavBytes": 40328,
+      "evals": 26254,
+      "code": "1nz3AydsLUnOQAz3k5fAOLBtWtAAQ9CXtW_KKfDMsleX-kQxFogbNgyHPfe-mXLyhl7e_trbBDPtOIf4tM6N625VDzAAdDgyrJaPKfO5xPtjdAAo5E6u5upMKPBN_y5COTRclaJWbfwZjf3ti5K_fFGOfoS5z30PzWiNFMb5gIjzaxEHFoCx"
+    },
+    {
+      "file": "glass.wav",
+      "match": 0.6994,
+      "independent": 0.8977,
+      "silence": 0,
+      "noise": 0.7886,
+      "layers": 5,
+      "chars": 180,
+      "wavBytes": 20248,
+      "evals": 41624,
+      "code": "1n2HAAQaXuqkuY2W0z0dYTLXl7Uv4RExtpLAAU_NOd3Zeszttti1DHAeSTruVYGELAEF2tsmAAgmKHayZx0s0i0lXNCVj4f3fkcZF0BQIAtkDAPdzDCqOhd1f1p1gIfA-fdfWgGdgCVN8AptbeAALPReoMbIpaqDqDSeI_WMceiEbsSIH1IM"
+    },
+    {
+      "file": "paper.wav",
+      "match": 0.6532,
+      "independent": 0.8238,
+      "silence": 0,
+      "noise": 0.7861,
+      "layers": 5,
+      "chars": 168,
+      "wavBytes": 26986,
+      "evals": 35260,
+      "code": "1nobA0q3Kzp6Kk1lwz5uj2H3zLDKsZRJnpKI_qhKXatXDqJ314mMNGjI4RYwOQjnhkICcJnbb5Yl2x2ztW_PH7Zba_Z_S9tkzFdVBLQaRbP3B3d3XlUFDfTsWIcZ4AoKgBbtVeB5p7JdUEXpZUWrZh-YAoh7uOY8a8QwI-oC"
+    },
+    {
+      "file": "splash.wav",
+      "match": 0.7218,
+      "independent": 0.9117,
+      "silence": 0,
+      "noise": 0.8164,
+      "layers": 5,
+      "chars": 168,
+      "wavBytes": 36102,
+      "evals": 26923,
+      "code": "1nvjAAcuP0w9hayD1lseFzL1OaKN2AG5tkzCpk5Lpm4kLtVt6uiUMAHfEgGf1dIEwJcCdnmUCukOW_drUPs77jvHMlBKkvdMC_I7tirAAZdQcptXMq8sqtDfzAAa0uX6zZVA6BCA6n2WBWq5AAckRHnd1_2WvuFKv7iZ6-AA"
+    },
+    {
+      "file": "spring.wav",
+      "match": 0.5198,
+      "independent": 0.7805,
+      "silence": 0,
+      "noise": 0.6315,
+      "layers": 5,
+      "chars": 186,
+      "wavBytes": 51864,
+      "evals": 21049,
+      "code": "1ta3ADPDN-z_QaTsNGNj-9CVYzfkgUdZvri-fWtmNAAW0TxiSz3jZjph9h72HwNg3zrd6sVOGIKtnTAAYHOsVYXDf6e7egadAAXYegTRXkDjAiAXtbkQddHBZi7s6akQWcmubM_QKWpXlhtnz6UM1teCNHcWaegYvUf9dMdZNrAArpeUdGatt9VmK6"
+    }
+  ]
+}

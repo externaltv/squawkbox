@@ -1,0 +1,56 @@
+[
+  {
+    "file": "coin.wav",
+    "name": "Coin",
+    "kind": "synthetic",
+    "credit": "Squawkbox, MIT"
+  },
+  {
+    "file": "laser.wav",
+    "name": "Laser",
+    "kind": "synthetic",
+    "credit": "Squawkbox, MIT"
+  },
+  {
+    "file": "blast.wav",
+    "name": "Blast",
+    "kind": "synthetic",
+    "credit": "Squawkbox, MIT"
+  },
+  {
+    "file": "bell.wav",
+    "name": "Bell",
+    "kind": "recorded",
+    "credit": "rubberduck, CC0 1.0"
+  },
+  {
+    "file": "door.wav",
+    "name": "Door close",
+    "kind": "recorded",
+    "credit": "rubberduck, CC0 1.0"
+  },
+  {
+    "file": "glass.wav",
+    "name": "Glass",
+    "kind": "recorded",
+    "credit": "rubberduck, CC0 1.0"
+  },
+  {
+    "file": "paper.wav",
+    "name": "Paper",
+    "kind": "recorded",
+    "credit": "rubberduck, CC0 1.0"
+  },
+  {
+    "file": "splash.wav",
+    "name": "Splash",
+    "kind": "recorded",
+    "credit": "rubberduck, CC0 1.0"
+  },
+  {
+    "file": "spring.wav",
+    "name": "Spring",
+    "kind": "recorded",
+    "credit": "rubberduck, CC0 1.0"
+  }
+]

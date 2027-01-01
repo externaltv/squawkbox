@@ -1,0 +1,12 @@
+{
+  "name": "squawkbox",
+  "version": "0.1.0",
+  "description": "Turn any sound effect into a tiny synth patch.",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/",
+    "bench": "node bench/run.js"
+  }
+}

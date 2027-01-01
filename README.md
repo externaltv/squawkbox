@@ -81,7 +81,7 @@ Every setting is stored in 12 bits, as two characters. The synth avoids `Math.si
 - There is no echo or reverb.
 - Repeats are exact copies, so an irregular rattle still uses up layers.
 - Player scripts copied before repeats were added cannot play patches that use them. The current script plays every older patch exactly as before.
-- Results vary a little between runs, because the search is limited by time.
+- Results vary between runs, because the search is limited by time and partly random. A few points is normal, and the spring has landed anywhere from 62% to 70%. "Keep improving" helps after a poor run.
 
 ## Develop
 

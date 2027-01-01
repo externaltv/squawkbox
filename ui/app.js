@@ -13,6 +13,21 @@ import {
 import { buildSpecBitmap, drawScopeTrack, drawTimeRuler } from './scope.js';
 import { createTweakEditor } from './tweak.js';
 import { createVariationsDeck } from './variations.js';
+import { createRegionPicker } from './trimmer.js';
+import { createSoundBank } from './bank.js';
+import { DEFAULT_EXAMPLE } from './example.js';
+import {
+  clonePatch,
+  formatBytes,
+  formatDuration,
+  formatPercent,
+  isSafeRelativeFile,
+  safeDownloadBaseName,
+  makeJsSnippet,
+  makeShareUrl,
+  copyText,
+  measureNonSilentSpan,
+} from './format.js';
 
 const INITIAL_BUDGET = 20;
 const MAX_BUDGET = 60;
@@ -26,9 +41,10 @@ const $ = (id) => document.getElementById(id);
 const els = {
   appStatus: $('app-status'),
   appStatusText: $('app-status-text'),
+  srLive: $('sr-live'),
   sourceMeta: $('source-meta'),
+  changeRegionBtn: $('change-region-btn'),
   dropzone: $('dropzone'),
-  dropzoneTitle: $('dropzone-title'),
   fileInput: $('file-input'),
   recordBtn: $('record-btn'),
   recordBtnLabel: $('record-btn-label'),
@@ -40,6 +56,21 @@ const els = {
   noticeBar: $('notice-bar'),
   noticeText: $('notice-text'),
   noticeDismiss: $('notice-dismiss'),
+
+  regionPicker: {
+    root: $('region-picker'),
+    title: $('region-title'),
+    readout: $('region-readout'),
+    stage: $('region-stage'),
+    canvas: $('region-canvas'),
+    selectionBand: $('region-selection'),
+    handleStart: $('region-handle-start'),
+    handleEnd: $('region-handle-end'),
+    playBtn: $('region-play-btn'),
+    playLabel: $('region-play-label'),
+    matchBtn: $('region-match-btn'),
+    cancelBtn: $('region-cancel-btn'),
+  },
 
   metricMatch: $('metric-match'),
   metricEvals: $('metric-evals'),
@@ -74,6 +105,25 @@ const els = {
   copyJsBtn: $('copy-js-btn'),
   downloadWavBtn: $('download-wav-btn'),
   copyLinkBtn: $('copy-link-btn'),
+  snippetVary: $('snippet-vary'),
+  snippetVaryOut: $('snippet-vary-out'),
+  saveBankForm: $('save-bank-form'),
+  saveBankName: $('save-bank-name'),
+  saveBankBtn: $('save-bank-btn'),
+
+  bank: {
+    count: $('bank-count'),
+    status: $('bank-status'),
+    undoBar: $('bank-undo-bar'),
+    undoText: $('bank-undo-text'),
+    undoBtn: $('bank-undo-btn'),
+    empty: $('bank-empty'),
+    list: $('bank-list'),
+    exportJsBtn: $('bank-export-js-btn'),
+    exportJsonBtn: $('bank-export-json-btn'),
+    importBtn: $('bank-import-btn'),
+    importInput: $('bank-import-input'),
+  },
 
   variationsPanel: $('variations-panel'),
   variationGrid: $('variation-grid'),
@@ -91,8 +141,10 @@ const els = {
 
 const state = {
   sourceName: '',
+  isExample: false,
   targetSamples: null,
   targetSpecBitmap: null,
+  longSource: null, // { samples, sampleRate, duration, sourceName, selection }
   patch: null,
   code: '',
   recSamples: null,
@@ -104,9 +156,10 @@ const state = {
   fitController: null,
   recording: false,
   recorder: null,
-  playbackMode: null, // 'target' | 'recreation' | 'ab' | 'variation' | null
+  playbackMode: null, // 'target' | 'recreation' | 'ab' | 'variation' | 'region' | 'bank' | null
   playheadTrack: null, // 'target' | 'recreation' | null
   playheadSeconds: null,
+  playingBankId: null,
   lastAutoPlayAt: 0,
   lastAutoPlayCode: '',
   undoStack: [],
@@ -118,25 +171,23 @@ let tweakPlayTimer = 0;
 let suppressHashChange = false;
 const copyTimers = new WeakMap();
 
-function clonePatch(patch) {
-  return patch ? patch.map((l) => ({ ...l })) : null;
+function cancelPendingTweakWork() {
+  if (tweakRenderRaf) {
+    cancelAnimationFrame(tweakRenderRaf);
+    tweakRenderRaf = 0;
+  }
+  if (tweakPlayTimer) {
+    clearTimeout(tweakPlayTimer);
+    tweakPlayTimer = 0;
+  }
 }
 
-function formatBytes(n) {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
-}
-
-function formatDuration(samples) {
-  if (!samples || !samples.length) return '0.00 s';
-  return `${(samples.length / SR).toFixed(2)} s`;
-}
-
-function formatPercent(match) {
-  if (typeof match !== 'number' || Number.isNaN(match)) return '--';
-  const pct = Math.max(0, Math.min(100, match * 100));
-  return `${pct.toFixed(pct >= 99.5 || pct === 0 ? 0 : 1)}%`;
+function announce(text) {
+  if (!els.srLive) return;
+  els.srLive.textContent = '';
+  requestAnimationFrame(() => {
+    els.srLive.textContent = text;
+  });
 }
 
 function setAppStatus(kind, text) {
@@ -154,6 +205,17 @@ function showNotice(text, kind = 'info') {
 function clearNotice() {
   els.noticeBar.hidden = true;
   els.noticeText.textContent = '';
+}
+
+function getSnippetVary() {
+  const v = Number(els.snippetVary ? els.snippetVary.value : 0);
+  return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
+}
+
+function updateVaryOutput() {
+  if (!els.snippetVaryOut) return;
+  const v = getSnippetVary();
+  els.snippetVaryOut.textContent = v <= 0 ? 'Off' : `${Math.round(v * 100)}%`;
 }
 
 function getViewSeconds() {
@@ -207,6 +269,10 @@ function updateTransportButtons() {
   els.playOriginalBtn.classList.toggle('is-playing', state.playbackMode === 'target');
   els.playRecreationBtn.classList.toggle('is-playing', state.playbackMode === 'recreation');
   els.playAbBtn.classList.toggle('is-playing', state.playbackMode === 'ab');
+  els.playOriginalBtn.setAttribute('aria-pressed', String(state.playbackMode === 'target'));
+  els.playRecreationBtn.setAttribute('aria-pressed', String(state.playbackMode === 'recreation'));
+  els.playAbBtn.setAttribute('aria-pressed', String(state.playbackMode === 'ab'));
+
   if (state.playbackMode !== 'ab') {
     els.playAbLabel.textContent = 'A / B';
   }
@@ -217,7 +283,10 @@ function updateFitButtons() {
   const showImprove = !state.fitting && Boolean(state.targetSamples) && Boolean(state.patch);
   els.improveBtn.hidden = !showImprove;
   if (showImprove) {
-    els.improveBtnLabel.textContent = `Keep improving (${state.nextBudget} s)`;
+    const budget = state.bestFit && state.bestFit.patch.length <= detailLayers()
+      ? state.nextBudget
+      : INITIAL_BUDGET;
+    els.improveBtnLabel.textContent = `Keep improving (${budget} s)`;
   }
 }
 
@@ -253,6 +322,10 @@ function updateResultStrip() {
   } else {
     els.sizeCompare.textContent = formatBytes(patchBytes);
   }
+
+  if (els.saveBankName && document.activeElement !== els.saveBankName) {
+    els.saveBankName.value = soundBank.suggestName(state.sourceName || 'Sound');
+  }
 }
 
 function updateUrlHash(code) {
@@ -272,11 +345,13 @@ function updateUrlHash(code) {
 }
 
 function applyPatch(patch, { updateVariations = true, updateTweak = true, syncHash = false, codeOverride = '' } = {}) {
+  cancelPendingTweakWork();
   if (!patch || !patch.length) {
     state.patch = null;
     state.code = '';
     state.recSamples = null;
     state.recSpecBitmap = null;
+    els.patchCode.textContent = '';
     els.metricLayers.textContent = '0';
     els.resultPanel.hidden = true;
     els.variationsPanel.hidden = true;
@@ -318,12 +393,23 @@ function applyPatch(patch, { updateVariations = true, updateTweak = true, syncHa
   }
 }
 
+function clearSecondaryPlayStates() {
+  variationsDeck.setPlayingIndex(-1);
+  if (state.playingBankId) {
+    state.playingBankId = null;
+    soundBank.setPlayingId(null);
+  }
+  if (regionPicker.isOpen()) {
+    regionPicker.setPreviewState({ playing: false, playheadSec: null });
+  }
+}
+
 function stopAnyPlayback() {
   stopPlayback();
   state.playbackMode = null;
   state.playheadTrack = null;
   state.playheadSeconds = null;
-  variationsDeck.setPlayingIndex(-1);
+  clearSecondaryPlayStates();
   updateTransportButtons();
   redrawScope();
 }
@@ -334,8 +420,8 @@ function playOriginal() {
     stopAnyPlayback();
     return;
   }
-  stopPlayback(); // before the new state is set, because it clears the old one
-  variationsDeck.setPlayingIndex(-1);
+  stopPlayback();
+  clearSecondaryPlayStates();
   state.playbackMode = 'target';
   state.playheadTrack = 'target';
   state.playheadSeconds = 0;
@@ -363,8 +449,8 @@ function playRecreation({ isAuto = false } = {}) {
     stopAnyPlayback();
     return;
   }
-  stopPlayback(); // before the new state is set, because it clears the old one
-  variationsDeck.setPlayingIndex(-1);
+  stopPlayback();
+  clearSecondaryPlayStates();
   state.playbackMode = 'recreation';
   state.playheadTrack = 'recreation';
   state.playheadSeconds = 0;
@@ -392,8 +478,8 @@ function playQuickAB() {
     stopAnyPlayback();
     return;
   }
-  stopPlayback(); // before the new state is set, because it clears the old one
-  variationsDeck.setPlayingIndex(-1);
+  stopPlayback();
+  clearSecondaryPlayStates();
   state.playbackMode = 'ab';
   state.playheadTrack = 'target';
   state.playheadSeconds = 0;
@@ -423,6 +509,115 @@ function playQuickAB() {
   });
 }
 
+const regionPicker = createRegionPicker(els.regionPicker, {
+  maxSeconds: MAX_SECONDS,
+  onPreview(slice) {
+    if (state.recording) return;
+    stopPlayback();
+    clearSecondaryPlayStates();
+    state.playbackMode = 'region';
+    state.playheadTrack = null;
+    state.playheadSeconds = null;
+    updateTransportButtons();
+    regionPicker.setPreviewState({ playing: true, playheadSec: 0 });
+
+    playSamples(slice.samples, {
+      sampleRate: slice.sampleRate,
+      onProgress(t) {
+        regionPicker.setPreviewState({ playing: true, playheadSec: t });
+      },
+      onEnd() {
+        state.playbackMode = null;
+        regionPicker.setPreviewState({ playing: false, playheadSec: null });
+        updateTransportButtons();
+      },
+    });
+  },
+  onStopPreview() {
+    if (state.playbackMode === 'region') {
+      stopAnyPlayback();
+    }
+  },
+  onMatch(slice) {
+    stopAnyPlayback();
+    if (state.longSource) {
+      state.longSource.selection = { startSec: slice.startSec, endSec: slice.endSec };
+    }
+    regionPicker.close();
+    els.changeRegionBtn.hidden = !state.longSource;
+    loadTargetAudio(slice.samples, slice.sampleRate, slice.sourceName, slice.duration, { keepLongSource: true });
+  },
+  onCancel: cancelRegion,
+});
+
+const soundBank = createSoundBank(els.bank, {
+  getVary: getSnippetVary,
+  onPlay(entry, samples) {
+    if (state.recording) return;
+    if (state.playbackMode === 'bank' && state.playingBankId === entry.id) {
+      stopAnyPlayback();
+      return;
+    }
+    stopPlayback();
+    clearSecondaryPlayStates();
+    state.playbackMode = 'bank';
+    state.playingBankId = entry.id;
+    state.playheadTrack = null;
+    state.playheadSeconds = null;
+    soundBank.setPlayingId(entry.id);
+    updateTransportButtons();
+    redrawScope();
+
+    playSamples(samples, {
+      onEnd() {
+        state.playbackMode = null;
+        state.playingBankId = null;
+        soundBank.setPlayingId(null);
+        updateTransportButtons();
+      },
+    });
+  },
+  onLoad(entry) {
+    let patch;
+    try {
+      patch = decode(entry.code);
+    } catch {
+      showNotice(`Could not load "${entry.name}" — patch is damaged.`, 'error');
+      return;
+    }
+    claimSource();
+    cancelFit();
+    stopAnyPlayback();
+    clearActiveSample();
+    clearNotice();
+    state.longSource = null;
+    regionPicker.close();
+    els.changeRegionBtn.hidden = true;
+
+    state.sourceName = entry.name;
+    state.isExample = false;
+    state.targetSamples = null;
+    state.targetSpecBitmap = null;
+    state.bestFit = null;
+    state.undoStack = [];
+    updateUndoButton();
+
+    els.sourceMeta.textContent = `${entry.name} (from bank)`;
+    els.metricMatch.textContent = '--';
+    els.metricEvals.textContent = '--';
+    els.metricTimeLabel.textContent = 'Source';
+    els.metricTime.textContent = 'Bank';
+    els.fitStage.textContent = '';
+
+    applyPatch(patch, { updateVariations: true, updateTweak: true, syncHash: true, codeOverride: entry.code });
+    setAppStatus('ready', 'Ready');
+    announce(`Loaded ${entry.name} from sound bank.`);
+  },
+  onNotify(msg, kind) {
+    showNotice(msg, kind);
+  },
+});
+
 const variationsDeck = createVariationsDeck({
   gridEl: els.variationGrid,
   amountInput: els.variationAmount,
@@ -431,6 +626,7 @@ const variationsDeck = createVariationsDeck({
   onPlay(item, index) {
     if (state.recording) return;
     stopPlayback();
+    clearSecondaryPlayStates();
     state.playbackMode = 'variation';
     state.playheadTrack = null;
     state.playheadSeconds = null;
@@ -580,10 +776,16 @@ function detailLayers() {
 
 async function runFit({ budgetSeconds, keepBest }) {
   if (!state.targetSamples) return;
+  if (typeof Worker === 'undefined') {
+    showNotice('Web Workers are unavailable in this browser, so matching cannot run.', 'error');
+    return;
+  }
+
   cancelFit();
 
+  const limit = detailLayers();
   // A result with more layers than the chosen detail allows cannot be kept or built on.
-  const fits = state.bestFit && state.bestFit.patch.length <= detailLayers();
+  const fits = state.bestFit && state.bestFit.patch.length <= limit;
   const priorBest = keepBest && fits ? { ...state.bestFit, patch: clonePatch(state.bestFit.patch) } : null;
   const controller = new AbortController();
   state.fitController = controller;
@@ -597,6 +799,7 @@ async function runFit({ budgetSeconds, keepBest }) {
   els.fitStage.textContent = 'Starting';
   updateFitButtons();
   redrawScope();
+  announce(`Matching ${state.sourceName || 'sound'} with up to ${limit} layers.`);
 
   let lastDrawnCode = state.code;
 
@@ -604,7 +807,7 @@ async function runFit({ budgetSeconds, keepBest }) {
     state.fitAttempt++;
     const result = await fit(state.targetSamples, {
       seconds: budgetSeconds,
-      maxLayers: detailLayers(),
+      maxLayers: limit,
       from: priorBest?.patch,
       seed: state.fitAttempt,
       signal: controller.signal,
@@ -616,8 +819,9 @@ async function runFit({ budgetSeconds, keepBest }) {
         els.metricLayers.textContent = String(p.layers || (p.patch ? p.patch.length : 0));
         els.fitStage.textContent = p.stage === 'polish' ? 'Polishing' : 'Sketching';
 
+        const withinLimit = !p.patch || p.patch.length <= limit;
         const isBetterThanPrior = !priorBest || (typeof p.match === 'number' && p.match > priorBest.match);
-        if (p.patch && isBetterThanPrior) {
+        if (p.patch && withinLimit && isBetterThanPrior) {
           els.metricMatch.textContent = formatPercent(p.match);
           if (p.code && p.code !== lastDrawnCode) {
             lastDrawnCode = p.code;
@@ -627,7 +831,12 @@ async function runFit({ budgetSeconds, keepBest }) {
               syncHash: false,
               codeOverride: p.code,
             });
-            if (els.autoplayToggle.checked && !state.recording && state.playbackMode !== 'target' && state.playbackMode !== 'ab') {
+            if (
+              els.autoplayToggle.checked &&
+              !state.recording &&
+              state.playbackMode !== 'target' &&
+              state.playbackMode !== 'ab'
+            ) {
               const now = performance.now();
               if (p.code !== state.lastAutoPlayCode && now - state.lastAutoPlayAt >= AUTO_PLAY_MIN_GAP_MS) {
                 state.lastAutoPlayCode = p.code;
@@ -644,7 +853,8 @@ async function runFit({ budgetSeconds, keepBest }) {
     state.fitController = null;
     state.fitting = false;
 
-    const won = result && result.patch && (!priorBest || result.match >= priorBest.match);
+    const resultValid = result && result.patch && result.patch.length <= limit;
+    const won = resultValid && (!priorBest || result.match >= priorBest.match);
     if (won) {
       state.bestFit = {
         patch: clonePatch(result.patch),
@@ -665,6 +875,7 @@ async function runFit({ budgetSeconds, keepBest }) {
         syncHash: true,
         codeOverride: state.bestFit.code,
       });
+      announce(`Match finished at ${formatPercent(state.bestFit.match)}.`);
     } else if (priorBest) {
       state.bestFit = priorBest;
       els.metricMatch.textContent = formatPercent(priorBest.match);
@@ -700,26 +911,16 @@ async function runFit({ budgetSeconds, keepBest }) {
   }
 }
 
-function measureNonSilentSpan(samples, sampleRate) {
-  let peak = 0;
-  for (let i = 0; i < samples.length; i++) {
-    const a = Math.abs(samples[i]);
-    if (a > peak) peak = a;
-  }
-  if (peak < 1e-4) return { peak, activeDuration: 0 };
-
-  const thresh = Math.max(peak * 0.01, 1e-4);
-  let first = 0;
-  while (first < samples.length && Math.abs(samples[first]) < thresh) first++;
-  let last = samples.length - 1;
-  while (last > first && Math.abs(samples[last]) < thresh) last--;
-  return { peak, activeDuration: (last - first + 1) / sampleRate };
-}
-
-function loadTargetAudio(rawSamples, sampleRate, sourceName, rawDuration) {
+function loadTargetAudio(rawSamples, sampleRate, sourceName, rawDuration, { keepLongSource = false } = {}) {
   cancelFit();
   stopAnyPlayback();
   clearNotice();
+
+  if (!keepLongSource) {
+    state.longSource = null;
+    regionPicker.close();
+    els.changeRegionBtn.hidden = true;
+  }
 
   const { peak, activeDuration } = measureNonSilentSpan(rawSamples, sampleRate);
   if (peak < 1e-4 || activeDuration < 0.005) {
@@ -750,14 +951,8 @@ function loadTargetAudio(rawSamples, sampleRate, sourceName, rawDuration) {
     return;
   }
 
-  const totalDur = rawDuration || rawSamples.length / sampleRate;
-  const trimmedLong = activeDuration > MAX_SECONDS + 0.08 || (totalDur > MAX_SECONDS + 0.08 && prepared.length >= Math.floor(MAX_SECONDS * SR) - 64);
-  if (trimmedLong) {
-    const shownDur = Math.max(activeDuration, totalDur);
-    showNotice(`Sound is ${shownDur.toFixed(1)} s long. Only the first ${MAX_SECONDS} s are used.`, 'info');
-  }
-
   state.sourceName = sourceName;
+  state.isExample = false;
   state.targetSamples = prepared;
   state.targetSpecBitmap = buildSpecBitmap(melSpectrogram(prepared));
   state.bestFit = null;
@@ -766,20 +961,32 @@ function loadTargetAudio(rawSamples, sampleRate, sourceName, rawDuration) {
   updateUndoButton();
 
   els.sourceMeta.textContent = `${sourceName} (${formatDuration(prepared)})`;
-  els.dropzoneTitle.textContent = sourceName;
   els.metricMatch.textContent = '--';
   els.metricEvals.textContent = '0';
 
   applyPatch(null);
-  updateUrlHash(''); // the old link no longer describes what is on screen
+  updateUrlHash('');
   redrawScope();
   updateTransportButtons();
   runFit({ budgetSeconds: INITIAL_BUDGET, keepBest: false });
 }
 
-// Files, samples, recordings and links can all finish loading late. Each one claims the
-// stage when it starts, and gives up if something newer has claimed it since.
+// Files, samples, recordings, examples and links can all finish loading late.
+// Each claims the stage when it starts, and gives up if something newer has claimed it since.
 let sourceClaim = 0;
+
+// Leaves the region picker. If nothing from the new file was matched, the sound before it is still loaded.
+function cancelRegion() {
+  stopAnyPlayback();
+  regionPicker.close();
+  const before = state.longSource?.before;
+  if (before && !state.longSource.selection) {
+    state.longSource = before.longSource;
+    els.sourceMeta.textContent = before.meta;
+    if (before.sampleFile) highlightSampleByFile(before.sampleFile, before.credit);
+  }
+  els.changeRegionBtn.hidden = !state.longSource;
+}
 
 function claimSource() {
   const mine = ++sourceClaim;
@@ -803,6 +1010,12 @@ function resetRecordControls() {
 async function handleAudioFile(file) {
   if (!file) return;
   const isStale = claimSource();
+  const before = {
+    longSource: regionPicker.isOpen() && !state.longSource?.selection ? null : state.longSource,
+    meta: els.sourceMeta.textContent,
+    sampleFile: state.activeSampleFile,
+    credit: els.sampleCredit.textContent,
+  };
   clearActiveSample();
   clearNotice();
   let buf;
@@ -822,7 +1035,35 @@ async function handleAudioFile(file) {
     return;
   }
   if (isStale()) return;
-  loadTargetAudio(decoded.samples, decoded.sampleRate, file.name || 'Audio file', decoded.duration);
+
+  const sourceName = file.name || 'Audio file';
+  const totalDuration = decoded.duration || decoded.samples.length / decoded.sampleRate;
+
+  // Files longer than MAX_SECONDS open the interactive region picker so the user chooses which slice to match.
+  if (totalDuration > MAX_SECONDS + 0.05) {
+    const { peak, activeDuration } = measureNonSilentSpan(decoded.samples, decoded.sampleRate);
+    if (peak < 1e-4 || activeDuration < 0.005) {
+      showNotice('That sound is silent.', 'error');
+      return;
+    }
+    cancelFit();
+    stopAnyPlayback();
+    state.longSource = {
+      samples: decoded.samples,
+      sampleRate: decoded.sampleRate,
+      duration: totalDuration,
+      sourceName,
+      selection: null,
+      before: regionPicker.isOpen() && state.longSource?.before ? state.longSource.before : before,
+    };
+    els.sourceMeta.textContent = `${sourceName} (${totalDuration.toFixed(1)} s — pick up to ${MAX_SECONDS} s)`;
+    els.changeRegionBtn.hidden = true;
+    regionPicker.open(state.longSource);
+    announce(`Loaded ${sourceName}, ${totalDuration.toFixed(1)} seconds. Choose up to ${MAX_SECONDS} seconds to match.`);
+    return;
+  }
+
+  loadTargetAudio(decoded.samples, decoded.sampleRate, sourceName, totalDuration);
 }
 
 async function toggleRecording() {
@@ -835,6 +1076,9 @@ async function toggleRecording() {
   cancelFit();
   clearActiveSample();
   clearNotice();
+  regionPicker.close();
+  state.longSource = null;
+  els.changeRegionBtn.hidden = true;
   els.recordBtn.disabled = true;
 
   const rec = await startMicRecording({
@@ -878,12 +1122,14 @@ function clearActiveSample() {
   });
 }
 
-function isSafeRelativeFile(file) {
-  if (typeof file !== 'string' || !file.length) return false;
-  if (file.includes('..') || file.startsWith('/') || file.includes('\\') || /^[a-zA-Z]+:/.test(file)) {
-    return false;
-  }
-  return true;
+function highlightSampleByFile(file, credit = '') {
+  state.activeSampleFile = file;
+  els.sampleCredit.textContent = credit;
+  els.sampleList.querySelectorAll('.sample-btn').forEach((btn) => {
+    const active = btn.dataset.sampleFile === file;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
 }
 
 async function loadSamplesIndex() {
@@ -903,7 +1149,10 @@ async function loadSamplesIndex() {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'sample-btn';
-      btn.setAttribute('aria-pressed', 'false');
+      btn.dataset.sampleFile = item.file;
+      const isCurrent = state.activeSampleFile === item.file;
+      btn.classList.toggle('is-active', isCurrent);
+      btn.setAttribute('aria-pressed', String(isCurrent));
       if (typeof item.credit === 'string' && item.credit.trim()) {
         btn.title = item.credit.trim();
       }
@@ -923,10 +1172,7 @@ async function loadSamplesIndex() {
         const isStale = claimSource();
         clearNotice();
         clearActiveSample();
-        state.activeSampleFile = item.file;
-        btn.classList.add('is-active');
-        btn.setAttribute('aria-pressed', 'true');
-        els.sampleCredit.textContent = typeof item.credit === 'string' ? item.credit.trim() : '';
+        highlightSampleByFile(item.file, typeof item.credit === 'string' ? item.credit.trim() : '');
 
         try {
           const sampleUrl = `./samples/${item.file.split('/').map(encodeURIComponent).join('/')}`;
@@ -945,9 +1191,79 @@ async function loadSamplesIndex() {
       els.sampleList.append(btn);
     });
 
+    if (state.activeSampleFile) {
+      const match = valid.find((v) => v.file === state.activeSampleFile);
+      if (match && typeof match.credit === 'string') {
+        els.sampleCredit.textContent = match.credit.trim();
+      }
+    }
+
     els.samplesWrap.hidden = false;
   } catch {
     // Missing or unreadable samples/index.json: leave sample list hidden.
+  }
+}
+
+async function loadDefaultExample() {
+  const isStale = claimSource();
+  let patch;
+  try {
+    patch = decode(DEFAULT_EXAMPLE.code);
+  } catch {
+    return;
+  }
+  if (isStale()) return;
+
+  state.sourceName = DEFAULT_EXAMPLE.name;
+  state.isExample = true;
+  state.targetSamples = null;
+  state.targetSpecBitmap = null;
+  state.bestFit = {
+    patch: clonePatch(patch),
+    code: DEFAULT_EXAMPLE.code,
+    match: DEFAULT_EXAMPLE.match,
+    evals: DEFAULT_EXAMPLE.evals,
+    layers: patch.length,
+  };
+  state.nextBudget = Math.min(MAX_BUDGET, INITIAL_BUDGET + BUDGET_STEP);
+  state.undoStack = [];
+  updateUndoButton();
+
+  highlightSampleByFile(DEFAULT_EXAMPLE.file, DEFAULT_EXAMPLE.credit);
+  els.sourceMeta.textContent = `Example · ${DEFAULT_EXAMPLE.name}`;
+  els.metricMatch.textContent = formatPercent(DEFAULT_EXAMPLE.match);
+  els.metricEvals.textContent = DEFAULT_EXAMPLE.evals.toLocaleString();
+  els.metricTimeLabel.textContent = 'Elapsed';
+  els.metricTime.textContent = `${DEFAULT_EXAMPLE.elapsed.toFixed(1)} s`;
+  els.fitStage.textContent = 'Example';
+
+  applyPatch(patch, {
+    updateVariations: true,
+    updateTweak: true,
+    syncHash: false,
+    codeOverride: DEFAULT_EXAMPLE.code,
+  });
+  setAppStatus('ready', 'Ready');
+
+  try {
+    const res = await fetch(`./samples/${encodeURIComponent(DEFAULT_EXAMPLE.file)}`);
+    if (!res.ok) return;
+    const buf = await res.arrayBuffer();
+    const decoded = await decodeAudioArrayBuffer(buf);
+    if (isStale()) return;
+
+    const prepared = prepare(decoded.samples, decoded.sampleRate);
+    if (!prepared || prepared.length < 32 || isStale()) return;
+
+    state.targetSamples = prepared;
+    state.targetSpecBitmap = buildSpecBitmap(melSpectrogram(prepared));
+    els.sourceMeta.textContent = `Example · ${DEFAULT_EXAMPLE.name} (${formatDuration(prepared)})`;
+    updateResultStrip();
+    updateTransportButtons();
+    updateFitButtons();
+    redrawScope();
+  } catch {
+    // Even if sample fetch fails offline, the synth patch remains playable and editable.
   }
 }
 
@@ -976,8 +1292,12 @@ function loadFromHash() {
   stopAnyPlayback();
   clearActiveSample();
   clearNotice();
+  state.longSource = null;
+  regionPicker.close();
+  els.changeRegionBtn.hidden = true;
 
   state.sourceName = 'Shared patch';
+  state.isExample = false;
   state.targetSamples = null;
   state.targetSpecBitmap = null;
   state.bestFit = null;
@@ -985,7 +1305,6 @@ function loadFromHash() {
   updateUndoButton();
 
   els.sourceMeta.textContent = 'Shared patch (no target)';
-  els.dropzoneTitle.textContent = 'Drop audio file or browse';
   els.metricMatch.textContent = '--';
   els.metricEvals.textContent = '--';
   els.metricTimeLabel.textContent = 'Mode';
@@ -998,28 +1317,10 @@ function loadFromHash() {
 }
 
 async function copyTextWithFeedback(text, button, doneLabel = 'Copied') {
-  try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(text);
-    } else {
-      throw new Error('Clipboard API unavailable');
-    }
-  } catch {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.append(ta);
-    ta.select();
-    try {
-      if (!document.execCommand('copy')) {
-        showNotice('Your browser blocked copying. Select the text and copy it yourself.', 'error');
-        return;
-      }
-    } finally {
-      ta.remove();
-    }
+  const ok = await copyText(text);
+  if (!ok) {
+    showNotice('Your browser blocked copying. Select the text and copy it yourself.', 'error');
+    return;
   }
 
   const labelEl = button.querySelector('span');
@@ -1029,6 +1330,7 @@ async function copyTextWithFeedback(text, button, doneLabel = 'Copied') {
   }
   labelEl.textContent = doneLabel;
   button.classList.add('btn-copied');
+  announce(`${doneLabel} to clipboard.`);
 
   const prevTimer = copyTimers.get(button);
   if (prevTimer) clearTimeout(prevTimer);
@@ -1039,25 +1341,6 @@ async function copyTextWithFeedback(text, button, doneLabel = 'Copied') {
       button.classList.remove('btn-copied');
     }, 1500)
   );
-}
-
-function makeJsSnippet(code) {
-  return `import { squawk } from './player/squawkbox.js';\n\nsquawk(${JSON.stringify(code)});`;
-}
-
-function makeShareUrl(code) {
-  const url = new URL(window.location.href);
-  url.hash = `#p=${encodeURIComponent(code)}`;
-  return url.toString();
-}
-
-function safeDownloadBaseName(name) {
-  const cleaned = (name || 'squawkbox')
-    .replace(/\.[^.]+$/, '')
-    .replace(/[^a-zA-Z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .toLowerCase();
-  return cleaned || 'squawkbox';
 }
 
 function downloadCurrentWav() {
@@ -1078,14 +1361,6 @@ function downloadCurrentWav() {
 els.dropzone.addEventListener('click', () => {
   els.fileInput.value = '';
   els.fileInput.click();
-});
-
-els.dropzone.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Enter' || ev.key === ' ') {
-    ev.preventDefault();
-    els.fileInput.value = '';
-    els.fileInput.click();
-  }
 });
 
 els.fileInput.addEventListener('change', () => {
@@ -1109,7 +1384,6 @@ els.dropzone.addEventListener('drop', (ev) => {
   if (file) handleAudioFile(file);
 });
 
-// Prevent accidental file navigation when dropping slightly outside the dropzone.
 window.addEventListener('dragover', (ev) => {
   if (ev.dataTransfer && Array.from(ev.dataTransfer.types).includes('Files')) {
     ev.preventDefault();
@@ -1124,17 +1398,31 @@ window.addEventListener('drop', (ev) => {
   }
 });
 
+els.changeRegionBtn.addEventListener('click', () => {
+  if (!state.longSource) return;
+  cancelFit();
+  stopAnyPlayback();
+  els.changeRegionBtn.hidden = true;
+  regionPicker.open(state.longSource, state.longSource.selection);
+});
+
 els.recordBtn.addEventListener('click', toggleRecording);
 els.noticeDismiss.addEventListener('click', clearNotice);
 
-els.stopFitBtn.addEventListener('click', () => {
-  stopFit();
-});
+els.stopFitBtn.addEventListener('click', stopFit);
 
 els.improveBtn.addEventListener('click', () => {
   if (!state.targetSamples || state.fitting) return;
   clearNotice();
-  runFit({ budgetSeconds: state.nextBudget, keepBest: true });
+  const fits = state.bestFit && state.bestFit.patch.length <= detailLayers();
+  const budget = fits ? state.nextBudget : INITIAL_BUDGET;
+  runFit({ budgetSeconds: budget, keepBest: fits });
+});
+
+document.querySelectorAll('input[name="detail"]').forEach((radio) => {
+  radio.addEventListener('change', () => {
+    updateFitButtons();
+  });
 });
 
 els.playOriginalBtn.addEventListener('click', playOriginal);
@@ -1148,8 +1436,10 @@ els.copyPatchBtn.addEventListener('click', () => {
 
 els.copyJsBtn.addEventListener('click', () => {
   if (!state.code) return;
-  copyTextWithFeedback(makeJsSnippet(state.code), els.copyJsBtn);
+  copyTextWithFeedback(makeJsSnippet(state.code, getSnippetVary()), els.copyJsBtn);
 });
+
+els.snippetVary.addEventListener('input', updateVaryOutput);
 
 els.downloadWavBtn.addEventListener('click', downloadCurrentWav);
 
@@ -1158,6 +1448,19 @@ els.copyLinkBtn.addEventListener('click', () => {
   const link = makeShareUrl(state.code);
   updateUrlHash(state.code);
   copyTextWithFeedback(link, els.copyLinkBtn);
+});
+
+els.saveBankForm.addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  if (!state.code) return;
+  const saved = soundBank.save({
+    name: els.saveBankName.value,
+    code: state.code,
+  });
+  if (saved) {
+    els.saveBankName.value = soundBank.suggestName(state.sourceName || 'Sound');
+    announce(`Saved ${saved.name} to sound bank.`);
+  }
 });
 
 els.tweakToggle.addEventListener('click', () => {
@@ -1169,8 +1472,13 @@ els.tweakToggle.addEventListener('click', () => {
 els.undoBtn.addEventListener('click', undoLastEdit);
 
 window.addEventListener('keydown', (ev) => {
-  const tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : '';
-  const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select' || (ev.target && ev.target.isContentEditable);
+  const target = ev.target;
+  const tag = target && target.tagName ? target.tagName.toLowerCase() : '';
+  const isTyping =
+    (tag === 'input' && !['range', 'radio', 'checkbox'].includes(target.type)) ||
+    tag === 'textarea' ||
+    tag === 'select' ||
+    Boolean(target && target.isContentEditable);
 
   if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z' && !ev.shiftKey && !isTyping) {
     if (state.undoStack.length) {
@@ -1191,6 +1499,7 @@ window.addEventListener('keydown', (ev) => {
   } else if (ev.key === 'Escape') {
     if (state.recording && state.recorder) state.recorder.stop();
     else if (state.fitting) stopFit();
+    else if (regionPicker.isOpen()) cancelRegion();
     else stopAnyPlayback();
   }
 });
@@ -1206,12 +1515,16 @@ window.addEventListener('resize', () => {
   resizeTimer = setTimeout(() => {
     redrawScope();
     variationsDeck.redrawPreviews();
+    regionPicker.redraw();
   }, 60);
 });
 
-// Boot
+// Boot: share link in URL always wins over bundled example.
+updateVaryOutput();
 loadSamplesIndex();
-loadFromHash();
+if (!loadFromHash()) {
+  loadDefaultExample();
+}
 updateTransportButtons();
 updateFitButtons();
 updateUndoButton();

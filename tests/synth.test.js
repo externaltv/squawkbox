@@ -6,7 +6,8 @@ import { patches } from './helpers.js';
 
 test('unit conversions invert each other', () => {
   for (const k of KINDS) for (const [, spec] of LAYERS[k]) {
-    for (let i = 0; i <= 100; i++)
+    if (spec.whole) for (let v = spec.min; v <= spec.max; v++) assert.equal(fromUnit(spec, toUnit(spec, v)), v);
+    else for (let i = 0; i <= 100; i++)
       assert.ok(Math.abs(toUnit(spec, fromUnit(spec, i/100)) - i/100) < 1e-12);
   }
 });
@@ -33,4 +34,21 @@ test('no layer plays past the length limit, whatever the buffer', () => {
   patch.forEach((l, i) => renderLayer(l, long, i));
   assert.ok(long.subarray(4 * SR).every(v => v === 0));
   assert.deepEqual(long.slice(0, render(patch).length), render(patch));
+});
+
+test('a repeating layer is the same hit again and again', () => {
+  const [tone] = patches()(1), once = { ...tone, start: 0.01, attack: 0.01, hold: 0.01, decay: 0.03 };
+  const hit = render([once]).slice(320), out = render([{ ...once, hits: 3, gap: 0.1, gapBend: 1, hitFade: -6 }]);
+  assert.ok(Math.abs(out.length - 0.36 * SR) <= 1);
+  // The gaps double, and each hit is 6 dB quieter than the one before.
+  for (const [at, level] of [[0.01, 1], [0.11, 10 ** -0.3], [0.31, 10 ** -0.6]]) {
+    const from = Math.round(at * SR);
+    for (let i = 0; i < hit.length; i++) assert.ok(Math.abs(out[from + i] - hit[i] * level) < 1e-6);
+  }
+  assert.ok(out.subarray(0.07 * SR, 0.11 * SR).every(v => v === 0));
+});
+
+test('fields from before repeats existed are enough', () => {
+  const layers = patches()(2), old = layers.map(l => Object.fromEntries(Object.entries(l).filter(([name]) => !/hit|gap/.test(name))));
+  assert.deepEqual(render(old), render(layers));
 });

@@ -19,19 +19,16 @@ function magnitudes(x, frames) {
 /** The strongest smooth path through the spectrum (Viterbi), as Hz and level per frame. */
 function track(mag, frames) {
   const reach = 6, score = new Float32Array(frames * BINS), from = new Int8Array(frames * BINS);
-  for (let f = 0; f < frames; f++) for (let k = 1; k < BINS; k++) {
-    let best = 0, step = 0;
-    if (f) {
-      best = -Infinity;
-      for (let d = -reach; d <= reach; d++) {
-        const j = k + d;
-        if (j < 1 || j >= BINS) continue;
-        const v = score[(f - 1) * BINS + j] - 0.002 * Math.abs(d);
-        if (v > best) { best = v; step = d; }
-      }
+  const cost = Float64Array.from({ length: 2 * reach + 1 }, (_, i) => 0.002 * Math.abs(i - reach));
+  for (let k = 1; k < BINS; k++) score[k] = Math.sqrt(mag[k]);
+  for (let f = 1; f < frames; f++) for (let k = 1, row = f * BINS, prev = row - BINS; k < BINS; k++) {
+    let best = -Infinity, step = 0;
+    for (let j = Math.max(1, k - reach), last = Math.min(BINS - 1, k + reach), c = j - k + reach; j <= last; j++, c++) {
+      const v = score[prev + j] - cost[c];
+      if (v > best) { best = v; step = c; }
     }
-    score[f * BINS + k] = best + Math.sqrt(mag[f * BINS + k]);
-    from[f * BINS + k] = step;
+    score[row + k] = best + Math.sqrt(mag[row + k]);
+    from[row + k] = step - reach;
   }
   let k = 1;
   for (let j = 1; j < BINS; j++) if (score[(frames - 1) * BINS + j] > score[(frames - 1) * BINS + k]) k = j;
@@ -97,17 +94,37 @@ function envelope({ a, b, peak }, level) {
   };
 }
 
-/** A list of `{ kind, x, sigma }` starting points, most promising first. */
-export function guesses(target, current, count, rnd) {
-  const frames = Math.max(3, Math.ceil(target.length / HOP) + 1);
-  const left = magnitudes(target, frames), have = magnitudes(current, frames);
-  for (let i = 0; i < left.length; i++) left[i] = Math.max(0, left[i] - have[i]);
-  const list = [];
-  const add = (layer, sigma) => {
-    const x = unitsFromLayer(layer);
-    if (x.every(Number.isFinite)) list.push({ kind: layer.kind, x, sigma });
-  };
+/** Evenly or smoothly spaced hits in what is missing: where they start, and how they are spaced. */
+function rhythms(left, frames, count) {
+  const flux = new Float32Array(frames);
+  for (let f = 0; f < frames; f++) for (let k = 1; k < BINS; k++) {
+    flux[f] += Math.max(0, Math.sqrt(left[f * BINS + k]) - (f ? Math.sqrt(left[(f - 1) * BINS + k]) : 0));
+  }
+  const near = f => Math.max(flux[f - 1] ?? 0, flux[f] ?? 0, flux[f + 1] ?? 0);
+  const mean = flux.reduce((a, v) => a + v, 0) / frames;
+  const peaks = [...flux.keys()].filter(f => flux[f] > mean && flux[f] === near(f)).sort((a, b) => flux[b] - flux[a]).slice(0, 14).sort((a, b) => a - b);
+  const found = [];
+  for (const a of peaks) for (const b of peaks) for (const gapBend of [-0.3, -0.15, -0.07, 0, 0.07, 0.15, 0.3]) {
+    if (b - a < 3) continue;
+    let at = a, gap = b - a, hits = 0, score = 0, levels = [];
+    while (hits < 16 && at < frames) {
+      const v = near(Math.round(at));
+      if (v < mean || v < flux[a] * 0.05) break;
+      score += v - 1.5 * mean; hits++; levels.push(v);
+      at += gap; gap *= 2 ** gapBend;
+    }
+    if (hits < 2) continue;
+    found.push({ at: a, gap: b - a, gapBend, hits, score, hitFade: 40 * Math.log10(levels.at(-1) / levels[0]) / (hits - 1) });
+  }
+  found.sort((x, y) => y.score - x.score);
+  const out = [];
+  for (const r of found) if (out.length < count && !out.some(o => o.at === r.at && Math.abs(o.gap - r.gap) < 2)) out.push(r);
+  return out;
+}
 
+/** Layers that could fill a hole of `frames` frames, most promising first. */
+function shapes(left, frames) {
+  const list = [], add = (layer, sigma) => list.push({ layer, sigma });
   // Noise, steered by where the missing energy sits.
   const energy = new Float32Array(frames), centre = new Float32Array(frames);
   for (let f = 0; f < frames; f++) {
@@ -143,6 +160,28 @@ export function guesses(target, current, count, rnd) {
     }
   }
   add({ ...noise, q: 6, mode: 1 }, 0.15);
+  return list;
+}
+
+/** A list of `{ kind, x, sigma }` starting points, most promising first. */
+export function guesses(target, current, count, rnd) {
+  const frames = Math.max(3, Math.ceil(target.length / HOP) + 1);
+  const left = magnitudes(target, frames), have = magnitudes(current, frames);
+  for (let i = 0; i < left.length; i++) left[i] = Math.max(0, left[i] - have[i]);
+  const list = [];
+  const add = (layer, sigma) => {
+    const x = unitsFromLayer(layer);
+    if (x.every(Number.isFinite)) list.push({ kind: layer.kind, x, sigma });
+  };
+  for (const { layer, sigma } of shapes(left, frames)) add(layer, sigma);
+  for (const { at, gap, gapBend, hits, hitFade } of rhythms(left, frames, 4)) {
+    const n = Math.min(Math.max(3, gap + 1), frames - at);
+    if (n < 3) continue;
+    const from = Math.max(0, at - 1);
+    for (const { layer, sigma } of shapes(left.subarray(from * BINS, (from + n) * BINS), n).slice(0, 5)) {
+      add({ ...layer, start: layer.start + from * HOP / SR, hits, gap: gap * HOP / SR, gapBend, hitFade }, sigma);
+    }
+  }
 
   if (!list.length) list.push({ kind: 'noise', x: LAYERS.noise.map(() => 0.5), sigma: 0.2 });
   // Fill up with shaken copies.

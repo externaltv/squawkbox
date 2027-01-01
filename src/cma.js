@@ -46,7 +46,8 @@ function eigen(C, n) {
 }
 
 /**
- * Minimise `score(x)` from `start`. `keepGoing(best)` is asked before every evaluation.
+ * Minimise `score(x, limit)` from `start`. A score above `limit` may be any number above it.
+ * `keepGoing(best)` is asked before every evaluation.
  * `scale` sets the relative first step per coordinate.
  * Points outside the cube are scored at the nearest wall plus a penalty for the distance.
  */
@@ -77,18 +78,20 @@ export function cma({ start, sigma, scale, score, seed, keepGoing, population })
   best.loss = score(best.x);
 
   for (let gen = 1; ; gen++) {
-    const pop = [];
+    const pop = [], kept = new Float64Array(mu).fill(Infinity); // the best mu so far, in order
     for (let k = 0; k < lambda; k++) {
       if (!keepGoing(best)) return best;
       const z = new Float64Array(n), y = new Float64Array(n);
       for (let i = 0; i < n; i++) z[i] = normal(rnd) * D[i];
       for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) y[i] += B[i * n + j] * z[j];
       const x = y.map((v, i) => mean[i] + sigma * v), inside = clamp(x);
-      const loss = score(inside);
-      if (loss < best.loss) { best.loss = loss; best.x = inside; }
       let away = 0;
       for (let i = 0; i < n; i++) away += (x[i] - inside[i]) ** 2;
-      pop.push({ y, f: loss + away });
+      // Only the best mu are learnt from, so the rest need not be scored exactly.
+      const loss = score(inside, Math.max(best.loss, kept[mu - 1] - away)), f = loss + away;
+      if (loss < best.loss) { best.loss = loss; best.x = inside; }
+      pop.push({ y, f });
+      for (let i = mu - 1; i >= 0 && f < kept[i]; i--) { if (i < mu - 1) kept[i + 1] = kept[i]; kept[i] = f; }
     }
     pop.sort((a, b) => a.f - b.f);
     const step = new Float64Array(n);

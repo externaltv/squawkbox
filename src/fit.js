@@ -1,13 +1,11 @@
-// The plan: add layers one at a time, each from many starting points, then refine them all together.
-import { renderLayer } from './synth.js';
-import { encode, quantize } from './codec.js';
-import { Comparer } from './dsp.js';
+// The plan: add layers one at a time, each from many starting points, then refine the best few patches.
+import { MAX_LAYERS, encode, quantize } from './codec.js';
+import { Searcher } from './search.js';
 import { random } from './cma.js';
 
-// Lets a click on Stop, or the time limit, get a turn between pieces of work.
-const breathe = () => new Promise(ok => setTimeout(ok));
-
 const WORTH_IT = 0.985; // a new layer has to cut the error by at least 1.5 %
+const KEEP = 3; // unfinished patches carried along, in case the best one so far is a dead end
+const TURNS = 4; // rounds of refining, each with smaller steps and fewer patches
 
 async function startWorker(target, track) {
   const url = new URL('./worker.js', import.meta.url);
@@ -39,27 +37,20 @@ export async function fit(samples, { seconds = 20, maxLayers = 5, from, signal, 
   const state = { patch: null, code: '', match: 0, evals: 0, elapsed: 0, seconds, stage: 'sketch', layers: 0 };
   const report = () => ({ ...state, elapsed: clock() });
   if (!samples.length || signal?.aborted) return report();
+  maxLayers = Math.min(maxLayers, MAX_LAYERS);
 
-  const comparer = new Comparer(samples), rnd = random(seed);
-  const nextSeed = () => Math.floor(rnd() * 2 ** 32);
-  let bestLoss = Infinity, told = 0;
-
-  const score = patch => {
-    const out = new Float32Array(comparer.total);
-    patch.forEach((l, i) => renderLayer(l, out, i));
-    return comparer.loss(out) + comparer.overrun(patch);
-  };
-  // Everything shown or returned is scored after rounding to the patch format.
-  const offer = patch => {
-    const rounded = quantize(patch), loss = score(rounded);
-    if (loss < bestLoss && loss < 1) {
-      bestLoss = loss;
-      Object.assign(state, { patch: rounded, code: encode(rounded), match: 1 - loss, layers: rounded.length });
-    }
+  const rnd = random(seed), nextSeed = () => Math.floor(rnd() * 2 ** 32);
+  let bestLoss = 1;
+  // Everything shown or returned was scored after rounding to the patch format.
+  const offer = ({ patch, loss }) => {
+    if (loss >= bestLoss) return;
+    bestLoss = loss;
+    Object.assign(state, { patch, code: encode(patch), match: 1 - loss, layers: patch.length });
   };
 
-  const initial = from?.slice(0, maxLayers) ?? [];
-  if (initial.length) offer(initial);
+  const initial = quantize(from?.slice(0, maxLayers) ?? []);
+  let beam = [{ patch: initial, loss: initial.length ? new Searcher(samples).score(initial) : 1 }];
+  if (initial.length) offer(beam[0]);
 
   const pool = [], threads = [];
   let halt, over = false;
@@ -75,63 +66,43 @@ export async function fit(samples, { seconds = 20, maxLayers = 5, from, signal, 
     await Promise.all(pool.map(async w => {
       for (let job; (job = queue.shift());) {
         let seen = 0;
-        const note = m => { state.evals += m.evals - seen; seen = m.evals; };
-        const done = await w.run(job, m => { note(m); if (m.loss < bestLoss) offer(m.patch); });
+        const note = m => { state.evals += m.evals - seen; seen = m.evals; offer(m); };
+        const done = await w.run({ ...job, seed: nextSeed() }, note);
         note(done);
-        if (done.loss < bestLoss) offer(done.patch);
-        results.push(done);
+        results.push({ ...job, ...done });
       }
     }));
     return results.sort((a, b) => a.loss - b.loss);
   };
 
-  const all = patch => patch.map((_, i) => i);
-  const spread = (list, job) => runAll(pool.map((_, i) => ({ seed: nextSeed(), ...job(list[i % list.length], i) })));
-
   const plan = async () => {
     // Up to half the time goes on finding layers, split between up to maxLayers rounds.
     const round = seconds * 500 / maxLayers;
-    let patch = initial, loss = patch.length ? score(patch) : 1;
-    while (patch.length < maxLayers && !over) {
-      const index = patch.length;
-      const { ideas } = await pool[0].run({ guess: { patch, count: 40, seed: nextSeed() } });
-      const unscored = ideas.slice();
-      await Promise.all(pool.map(async w => {
-        for (let idea; (idea = unscored.shift());) {
-          idea.loss = (await w.run({ score: idea.patch })).loss;
-          state.evals++;
-        }
+    while (beam[0].patch.length < maxLayers && !over) {
+      const lists = await Promise.all(beam.map(({ patch }, i) =>
+        pool[i % pool.length].run({ guess: { patch, count: 40, seed: nextSeed() } })));
+      const scored = await runAll(lists.flatMap(({ ideas }, from) => ideas.map(idea => ({ ...idea, from }))));
+      const grown = await runAll(pool.map((_, i) => {
+        const ideas = scored.filter(({ from }) => from === i % beam.length);
+        const { patch, sigma } = ideas[Math.floor(i / beam.length)];
+        return { patch, sigma, free: patch.length - 1, explore: round / 2, descend: round / 2, rate: 0.003 };
       }));
-      ideas.sort((x, y) => x.loss - y.loss);
-      const grown = await spread(ideas.slice(0, pool.length), idea => ({ ...idea, free: [index], ms: round * 0.5 }));
-      // Keep the best few, and let every layer move to make room for the new one.
-      const fitted = await spread(grown.slice(0, Math.ceil(pool.length / 3)), (g, i) =>
-        ({ patch: g.patch, free: i % 3 === 2 ? all(g.patch) : [i % 3 ? index : i % g.patch.length], sigma: 0.05, ms: round * 0.5 }));
-      if (fitted[0].loss > loss * WORTH_IT) break;
-      ({ patch, loss } = fitted[0]);
+      if (grown[0].loss > beam[0].loss * WORTH_IT) break;
+      beam = grown.slice(0, Math.min(KEEP, pool.length));
     }
-    if (!patch.length) return;
+    if (!beam[0].patch.length) return;
 
     state.stage = 'polish';
+    const ms = Math.max(50, (seconds - clock()) * 1000 / TURNS - 5);
     for (let turn = 0; !over; turn++) {
-      // Long enough for a few hundred tries each, however fast this machine is.
-      const ms = Math.max(200, Math.min(seconds * 100, 250 * clock() * 1000 * pool.length / state.evals));
-      const results = await spread([patch], (p, i) => {
-        const layer = (turn + i) % p.length;
-        if (i % 4 === 3) return { patch: p, free: all(p), sigma: 0.01, ms };
-        if (i % 4 === 2) return { patch: p, free: [layer], sigma: 0.25, bold: turn % 2 === 1, ms };
-        return { patch: p, free: [layer], sigma: i % 4 ? 0.08 : 0.02, ms };
-      });
-      // Workers improved different layers of the same patch, so their gains often add up.
-      const before = patch;
-      for (const r of results) {
-        if (r.loss >= loss && r !== results[0]) continue;
-        const mixed = patch.map((l, i) => JSON.stringify(r.patch[i]) === JSON.stringify(before[i]) ? l : r.patch[i]);
-        await breathe();
-        const mixedLoss = score(mixed);
-        if (mixedLoss < loss) { patch = mixed; loss = mixedLoss; }
-      }
-      offer(patch);
+      const rate = 0.004 / 2 ** Math.min(turn, TURNS - 1);
+      // One worker slides each patch downhill. The rest shake one layer first, to get out of a rut.
+      const results = await runAll(pool.map((_, i) => {
+        const { patch } = beam[i % beam.length];
+        if (i < beam.length && (pool.length > 1 || turn % 2 === 0)) return { patch, descend: ms, rate };
+        return { patch, free: (turn + i) % patch.length, sigma: i % 2 ? 0.02 : 0.08, explore: ms / 2, descend: ms / 2, rate };
+      }));
+      beam = [...results, ...beam].sort((a, b) => a.loss - b.loss).slice(0, Math.max(1, KEEP - turn));
     }
   };
 

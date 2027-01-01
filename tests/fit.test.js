@@ -7,6 +7,7 @@ import { decode } from '../src/codec.js';
 import { guesses } from '../src/guess.js';
 import { random } from '../src/cma.js';
 import { SR } from '../src/synth.js';
+import { patches } from './helpers.js';
 
 const tone = prepare(Float32Array.from({length: 6400}, (_,i) =>
   Math.sin(2*Math.PI*440*i/SR) * Math.exp(-i/2000)), SR);
@@ -88,7 +89,10 @@ test('a run that ends while workers are starting leaves nothing running', () => 
 });
 
 test('a starting patch is cut down to maxLayers', async () => {
-  const layer = decode((await fit(tone, { seconds: 0.5, workers: 1, maxLayers: 1 })).code)[0];
+  const layer = {
+    ...patches()(1)[0], gain: 0.25, start: 0, attack: 0.001, hold: 0.001, decay: 0.3, curve: 4,
+    f0: 440, f1: 440, f2: 440, vibDepth: 0, jump: 0, fm0: 0, fm1: 0, drive: 0,
+  };
   const result = await fit(tone, { seconds: 0.3, workers: 1, maxLayers: 3, from: Array(5).fill(layer) });
   assert.ok(result.layers > 0 && result.layers <= 3);
 });

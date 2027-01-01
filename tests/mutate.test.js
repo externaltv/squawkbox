@@ -17,3 +17,14 @@ test('mutation is seeded, bounded and non-destructive', () => {
       assert.ok(l[key] >= min - 1e-10 && l[key] <= max + 1e-10);
   }
 });
+
+test('repeats vary too, but a layer that plays once still does', () => {
+  const p = patches()(4), seen = new Set();
+  for (let seed = 0; seed < 50; seed++) {
+    const q = mutate(p, 1, seed);
+    for (const i of [0, 1]) assert.deepEqual([q[i].hits, q[i].gap, q[i].gapBend, q[i].hitFade], [1, 0.1, 0, 0]);
+    assert.ok(Number.isInteger(q[2].hits));
+    seen.add(q[2].gap);
+  }
+  assert.ok(seen.size > 40);
+});

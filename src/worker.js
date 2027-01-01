@@ -8,8 +8,7 @@ let searcher;
 function receive({ target, job }) {
   if (target) { searcher = new Searcher(target); return; }
   if (job.guess) { send({ ideas: searcher.guess(job.guess), done: true }); return; }
-  if (job.score) { send({ loss: searcher.score(job.score), done: true }); return; }
-  const done = searcher.run(job, (patch, loss, evals) => send({ patch, loss, evals }));
+  const done = searcher.run(job, send);
   send({ ...done, done: true });
 }
 if (node) node.on('message', receive); else self.onmessage = e => receive(e.data);

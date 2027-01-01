@@ -17,7 +17,14 @@ export function createVariationsDeck({ gridEl, amountInput, amountOut, rerollBtn
     playingIndex = idx;
     const cards = gridEl.querySelectorAll('.var-card');
     cards.forEach((card, i) => {
-      card.classList.toggle('is-playing', i === playingIndex);
+      const active = i === playingIndex;
+      card.classList.toggle('is-playing', active);
+      const audition = card.querySelector('.var-audition');
+      if (audition) {
+        audition.setAttribute('aria-pressed', String(active));
+        const hint = audition.querySelector('.var-play-hint');
+        if (hint) hint.textContent = active ? 'Playing' : 'Play';
+      }
     });
   }
 
@@ -30,7 +37,7 @@ export function createVariationsDeck({ gridEl, amountInput, amountOut, rerollBtn
       const audition = document.createElement('button');
       audition.type = 'button';
       audition.className = 'var-audition';
-      audition.setAttribute('aria-label', `Play variation ${i + 1}`);
+      audition.setAttribute('aria-pressed', 'false');
 
       const top = document.createElement('div');
       top.className = 'var-top';
@@ -39,6 +46,7 @@ export function createVariationsDeck({ gridEl, amountInput, amountOut, rerollBtn
       num.textContent = String(i + 1).padStart(2, '0');
 
       const playHint = document.createElement('span');
+      playHint.className = 'var-play-hint';
       playHint.textContent = 'Play';
 
       top.append(num, playHint);
@@ -56,7 +64,7 @@ export function createVariationsDeck({ gridEl, amountInput, amountOut, rerollBtn
       useBtn.type = 'button';
       useBtn.className = 'var-use-btn';
       useBtn.textContent = 'Use this one';
-      useBtn.setAttribute('aria-label', `Use variation ${i + 1}`);
+      useBtn.setAttribute('aria-label', `Use this one: variation ${i + 1}`);
       useBtn.addEventListener('click', () => {
         onUse(item.patch);
       });

@@ -33,9 +33,10 @@ export function decodeWav(bytes) {
   const size = p => v.getUint32(p, true);
   if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE') throw new Error('Not a RIFF WAV file.');
   let format, channels, sampleRate, stride, bits, start, length;
-  const end = Math.min(b.length, 8 + size(4));
+  // Programs that stream a WAV cannot know its size in advance and may leave it at 0.
+  const end = size(4) ? Math.min(b.length, 8 + size(4)) : b.length;
   for (let p = 12; p + 8 <= end;) {
-    const id = tag(p), n = size(p + 4);
+    const id = tag(p), n = size(p + 4) || (id === 'data' && !size(4) ? end - p - 8 : 0);
     p += 8;
     if (id === 'fmt ') {
       if (n < 16 || p + n > end) throw new Error('Incomplete WAV format.');
@@ -60,6 +61,7 @@ export function decodeWav(bytes) {
     throw new Error('Missing or invalid WAV format.');
   if (start === undefined) throw new Error('Missing WAV data.');
   const read = format === 3 && bits === 32 ? p => v.getFloat32(p, true)
+    : format === 3 && bits === 64 ? p => v.getFloat64(p, true)
     : format === 1 && ({
       8: p => (b[p] - 128) / 128,
       16: p => v.getInt16(p, true) / 32768,

@@ -87,7 +87,7 @@ export function drawScopeTrack(canvas, {
   ctx.fillStyle = '#0b0c0a';
   ctx.fillRect(0, 0, w, h);
 
-  const waveH = Math.max(24, Math.round(h * 0.23));
+  const waveH = Math.max(24, Math.round(h * 0.24));
   const specH = h - waveH - 1;
   const safeView = Math.max(0.05, viewSeconds);
   const duration = samples && samples.length ? samples.length / SR : 0;
@@ -101,7 +101,7 @@ export function drawScopeTrack(canvas, {
   }
 
   // Subtle horizontal calibration hairlines across spectrogram.
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.065)';
   ctx.lineWidth = 1;
   for (let i = 1; i <= 3; i++) {
     const y = Math.round((specH * i) / 4) + 0.5;
@@ -112,7 +112,7 @@ export function drawScopeTrack(canvas, {
   }
 
   // Divider between spectrogram and waveform strip.
-  ctx.fillStyle = '#242721';
+  ctx.fillStyle = '#262a23';
   ctx.fillRect(0, specH, w, 1);
 
   // Waveform strip background & zero line.
@@ -121,7 +121,7 @@ export function drawScopeTrack(canvas, {
   ctx.fillStyle = '#111310';
   ctx.fillRect(0, waveTop, w, waveH);
 
-  ctx.strokeStyle = '#262923';
+  ctx.strokeStyle = '#282c25';
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(0, Math.round(waveMid) + 0.5);
@@ -129,7 +129,6 @@ export function drawScopeTrack(canvas, {
   ctx.stroke();
 
   if (samples && samples.length && activeW > 0) {
-    // Normalize waveform visually against its own peak (with floor so quiet signals stay tiny).
     let peak = 0;
     for (let i = 0; i < samples.length; i++) {
       const a = Math.abs(samples[i]);
@@ -140,7 +139,7 @@ export function drawScopeTrack(canvas, {
     const spp = samples.length / cols;
     const ampScale = (waveH * 0.44) * norm;
 
-    ctx.fillStyle = '#ded6c5';
+    ctx.fillStyle = '#e5dcc9';
     for (let x = 0; x < cols; x++) {
       const s0 = Math.floor(x * spp);
       const s1 = Math.min(samples.length, Math.max(s0 + 1, Math.ceil((x + 1) * spp)));
@@ -159,7 +158,7 @@ export function drawScopeTrack(canvas, {
 
     // Mark end of sound when shorter than the shared time window.
     if (activeW < w - 3) {
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
       ctx.setLineDash([3, 3]);
       ctx.beginPath();
       ctx.moveTo(Math.round(activeW) + 0.5, 0);
@@ -168,7 +167,7 @@ export function drawScopeTrack(canvas, {
       ctx.setLineDash([]);
     }
   } else if (placeholderText) {
-    ctx.fillStyle = '#757168';
+    ctx.fillStyle = '#a49f94';
     ctx.font = '12px ui-monospace, Menlo, Consolas, monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -179,14 +178,14 @@ export function drawScopeTrack(canvas, {
   if (playheadSeconds !== null && playheadSeconds >= 0 && safeView > 0) {
     const px = Math.max(1, Math.min(w - 1, (playheadSeconds / safeView) * w));
     if (isPlayheadActive) {
-      ctx.strokeStyle = '#ff6b35';
+      ctx.strokeStyle = '#ff7238';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(px, 0);
       ctx.lineTo(px, h);
       ctx.stroke();
 
-      ctx.fillStyle = '#ff6b35';
+      ctx.fillStyle = '#ff7238';
       ctx.beginPath();
       ctx.moveTo(px - 4, 0);
       ctx.lineTo(px + 4, 0);
@@ -194,7 +193,7 @@ export function drawScopeTrack(canvas, {
       ctx.closePath();
       ctx.fill();
     } else {
-      ctx.strokeStyle = 'rgba(255, 107, 53, 0.32)';
+      ctx.strokeStyle = 'rgba(255, 114, 56, 0.34)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(Math.round(px) + 0.5, 0);
@@ -219,8 +218,8 @@ export function drawTimeRuler(canvas, viewSeconds) {
     }
   }
 
-  ctx.strokeStyle = '#3c4038';
-  ctx.fillStyle = '#8b877c';
+  ctx.strokeStyle = '#43483f';
+  ctx.fillStyle = '#a49f94';
   ctx.lineWidth = 1;
   ctx.font = '10px ui-monospace, Menlo, Consolas, monospace';
   ctx.textBaseline = 'middle';
@@ -249,11 +248,11 @@ export function drawTimeRuler(canvas, viewSeconds) {
 
 export function drawMiniPreview(canvas, samples) {
   const { ctx, w, h } = sizeCanvas(canvas);
-  ctx.fillStyle = '#161815';
+  ctx.fillStyle = '#141613';
   ctx.fillRect(0, 0, w, h);
 
   const mid = h / 2;
-  ctx.strokeStyle = '#272a24';
+  ctx.strokeStyle = '#262a24';
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(0, Math.round(mid) + 0.5);
@@ -271,7 +270,7 @@ export function drawMiniPreview(canvas, samples) {
   const cols = Math.max(1, Math.floor(w));
   const spp = samples.length / cols;
 
-  ctx.fillStyle = '#e58e49';
+  ctx.fillStyle = '#ec9349';
   for (let x = 0; x < cols; x++) {
     const s0 = Math.floor(x * spp);
     const s1 = Math.min(samples.length, Math.max(s0 + 1, Math.ceil((x + 1) * spp)));

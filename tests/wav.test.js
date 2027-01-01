@@ -49,6 +49,20 @@ test('mixdown, bit depths and extensible format', () => {
   }
 });
 
+test('64-bit floats, and streamed files that do not say how long they are', () => {
+  const data = Buffer.alloc(16);
+  data.writeDoubleLE(-1, 0); data.writeDoubleLE(.5, 8);
+  const b = fixture(3, 64, data);
+  assert.deepEqual([...decodeWav(b).samples], [-.25]);
+  const pcm = encodeWav([.5, -.5, .25], 8000);
+  for (const size of [0, 0xffffffff]) {
+    const streamed = Buffer.from(pcm);
+    streamed.writeUInt32LE(size, 4);
+    streamed.writeUInt32LE(size, 40);
+    assert.deepEqual(decodeWav(streamed).samples, Float32Array.of(.5, -.5, .25));
+  }
+});
+
 test('bad headers and unsupported codecs fail clearly', () => {
   for (const b of [null, new Uint8Array(55), encodeWav([], 44100).slice(0,30),
     fixture(7,8,[0,0]), fixture(3,16,[0,0,0,0])])

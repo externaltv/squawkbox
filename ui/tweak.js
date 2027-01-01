@@ -22,6 +22,22 @@ function fmtSignedSt(v) {
   return `${sign}${v.toFixed(1)} st`;
 }
 
+function fmtHits(v) {
+  const n = Math.max(1, Math.round(v));
+  return n === 1 ? '1 (single)' : `${n} hits`;
+}
+
+// Each gap is this many times as long as the one before.
+function fmtGapBend(v) {
+  const ratio = (2 ** v).toFixed(2);
+  return ratio === '1.00' ? 'Even' : `×${ratio}`;
+}
+
+function fmtHitFade(v) {
+  if (Math.abs(v) < 0.05) return 'Even';
+  return `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`;
+}
+
 const PARAM_META = {
   gain: { label: 'Level', fmt: (v) => v.toFixed(2) },
   start: { label: 'Start delay', fmt: fmtTime },
@@ -47,18 +63,26 @@ const PARAM_META = {
     fmt: (v) => (v <= 0.05 ? 'Low-pass' : v >= 0.95 ? 'Band-pass' : `${Math.round(v * 100)}% BP`),
   },
   crush: { label: 'Bit crush', fmt: (v) => `${Math.round(v)}x` },
+  hits: { label: 'Hits', fmt: fmtHits },
+  gap: { label: 'Hit gap', fmt: fmtTime },
+  gapBend: { label: 'Gap bend', fmt: fmtGapBend },
+  hitFade: { label: 'Hit fade', fmt: fmtHitFade },
 };
+
+const REPEAT_DEPENDENT = new Set(['gap', 'gapBend', 'hitFade']);
 
 const GROUPS = {
   tone: [
     { title: 'Envelope', names: ['gain', 'start', 'attack', 'hold', 'decay', 'curve'] },
     { title: 'Pitch', names: ['f0', 'f1', 'f2', 'knee', 'jump', 'jumpAt'] },
     { title: 'Modulation & tone', names: ['vibDepth', 'vibRate', 'fmRatio', 'fm0', 'fm1', 'drive'] },
+    { title: 'Repeat', names: ['hits', 'gap', 'gapBend', 'hitFade'] },
   ],
   noise: [
     { title: 'Envelope', names: ['gain', 'start', 'attack', 'hold', 'decay', 'curve'] },
     { title: 'Filter sweep', names: ['f0', 'f1', 'f2', 'knee', 'vibDepth', 'vibRate'] },
     { title: 'Filter & grit', names: ['q', 'mode', 'crush'] },
+    { title: 'Repeat', names: ['hits', 'gap', 'gapBend', 'hitFade'] },
   ],
 };
 
@@ -68,16 +92,26 @@ function labelFor(kind, name) {
   return kind === 'noise' && meta.noiseLabel ? meta.noiseLabel : meta.label;
 }
 
-function formatFor(name, value) {
+function formatFor(name, value, spec) {
   const meta = PARAM_META[name];
-  return meta ? meta.fmt(value) : value.toFixed(2);
+  return meta ? meta.fmt(value, spec) : value.toFixed(2);
+}
+
+// How hits are spaced and fade only means something once there are two of them.
+function updateRepeatRows(card, layer) {
+  const single = Math.round(layer.hits) <= 1;
+  card.querySelectorAll('.param-row[data-repeat-dep="true"]').forEach((row) => {
+    row.hidden = single;
+  });
 }
 
 export function createTweakEditor(container, { onBeforeEdit, onParamChange, onParamCommit, onDuplicate, onRemove }) {
   let renderedSignature = '';
 
   function layerSignature(patch) {
-    return patch.map((l) => l.kind).join(',');
+    return patch
+      .map((l) => `${l.kind}:${(LAYERS[l.kind] || []).map(([n]) => n).join('.')}`)
+      .join(',');
   }
 
   function build(patch) {
@@ -86,6 +120,7 @@ export function createTweakEditor(container, { onBeforeEdit, onParamChange, onPa
     const canRemove = patch.length > 1;
 
     patch.forEach((layer, layerIndex) => {
+      const layerSpecs = LAYERS[layer.kind] || [];
       const card = document.createElement('div');
       card.className = 'layer-card';
       card.dataset.layerIndex = String(layerIndex);
@@ -126,15 +161,17 @@ export function createTweakEditor(container, { onBeforeEdit, onParamChange, onPa
       actions.append(dupBtn, remBtn);
       head.append(title, actions);
 
-      const specMap = new Map(LAYERS[layer.kind]);
+      const specMap = new Map(layerSpecs);
       const assigned = new Set();
-      const groupDefs = (GROUPS[layer.kind] || []).map((g) => ({
-        title: g.title,
-        params: g.names.filter((n) => specMap.has(n)),
-      }));
+      const groupDefs = (GROUPS[layer.kind] || [])
+        .map((g) => ({
+          title: g.title,
+          params: g.names.filter((n) => specMap.has(n)),
+        }))
+        .filter((g) => g.params.length > 0);
       groupDefs.forEach((g) => g.params.forEach((n) => assigned.add(n)));
 
-      const extras = LAYERS[layer.kind].map(([n]) => n).filter((n) => !assigned.has(n));
+      const extras = layerSpecs.map(([n]) => n).filter((n) => !assigned.has(n));
       if (extras.length) {
         groupDefs.push({ title: 'Other', params: extras });
       }
@@ -157,6 +194,9 @@ export function createTweakEditor(container, { onBeforeEdit, onParamChange, onPa
 
           const row = document.createElement('div');
           row.className = 'param-row';
+          if (REPEAT_DEPENDENT.has(paramName)) {
+            row.dataset.repeatDep = 'true';
+          }
 
           const labelLine = document.createElement('div');
           labelLine.className = 'param-label-line';
@@ -168,7 +208,7 @@ export function createTweakEditor(container, { onBeforeEdit, onParamChange, onPa
           const readout = document.createElement('span');
           readout.className = 'param-val';
           readout.dataset.param = paramName;
-          readout.textContent = formatFor(paramName, layer[paramName]);
+          readout.textContent = formatFor(paramName, layer[paramName], spec);
 
           labelLine.append(label, readout);
 
@@ -177,7 +217,9 @@ export function createTweakEditor(container, { onBeforeEdit, onParamChange, onPa
           slider.id = inputId;
           slider.min = '0';
           slider.max = '1';
-          slider.step = '0.001';
+          slider.step = paramName === 'hits' && spec && spec.max > spec.min
+            ? String(1 / Math.max(1, Math.round(spec.max - spec.min)))
+            : '0.001';
           slider.dataset.param = paramName;
           slider.value = String(toUnit(spec, layer[paramName]));
 
@@ -191,7 +233,16 @@ export function createTweakEditor(container, { onBeforeEdit, onParamChange, onPa
 
           slider.addEventListener('pointerdown', captureOnce);
           slider.addEventListener('keydown', (ev) => {
-            if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight' || ev.key === 'ArrowUp' || ev.key === 'ArrowDown' || ev.key === 'Home' || ev.key === 'End' || ev.key === 'PageUp' || ev.key === 'PageDown') {
+            if (
+              ev.key === 'ArrowLeft' ||
+              ev.key === 'ArrowRight' ||
+              ev.key === 'ArrowUp' ||
+              ev.key === 'ArrowDown' ||
+              ev.key === 'Home' ||
+              ev.key === 'End' ||
+              ev.key === 'PageUp' ||
+              ev.key === 'PageDown'
+            ) {
               captureOnce();
             }
           });
@@ -199,14 +250,20 @@ export function createTweakEditor(container, { onBeforeEdit, onParamChange, onPa
           slider.addEventListener('input', () => {
             captureOnce();
             const physical = fromUnit(spec, Number(slider.value));
-            readout.textContent = formatFor(paramName, physical);
+            readout.textContent = formatFor(paramName, physical, spec);
+            if (paramName === 'hits') {
+              updateRepeatRows(card, { ...layer, hits: physical });
+            }
             onParamChange(layerIndex, paramName, physical);
           });
 
           slider.addEventListener('change', () => {
             gestureCaptured = false;
             const physical = fromUnit(spec, Number(slider.value));
-            readout.textContent = formatFor(paramName, physical);
+            readout.textContent = formatFor(paramName, physical, spec);
+            if (paramName === 'hits') {
+              updateRepeatRows(card, { ...layer, hits: physical });
+            }
             onParamCommit(layerIndex, paramName, physical);
           });
 
@@ -222,6 +279,7 @@ export function createTweakEditor(container, { onBeforeEdit, onParamChange, onPa
       });
 
       card.append(head, groupsEl);
+      updateRepeatRows(card, layer);
       container.append(card);
     });
   }
@@ -231,12 +289,11 @@ export function createTweakEditor(container, { onBeforeEdit, onParamChange, onPa
     patch.forEach((layer, i) => {
       const card = cards[i];
       if (!card) return;
-      const specMap = new Map(LAYERS[layer.kind]);
+      const specMap = new Map(LAYERS[layer.kind] || []);
       card.querySelectorAll('input[type="range"]').forEach((slider) => {
         const param = slider.dataset.param;
         const spec = specMap.get(param);
-        if (!spec) return;
-        // Avoid fighting the user while they actively drag this slider.
+        if (!spec || !(param in layer)) return;
         if (document.activeElement !== slider) {
           slider.value = String(toUnit(spec, layer[param]));
         }
@@ -244,9 +301,10 @@ export function createTweakEditor(container, { onBeforeEdit, onParamChange, onPa
       card.querySelectorAll('.param-val').forEach((readout) => {
         const param = readout.dataset.param;
         if (param in layer) {
-          readout.textContent = formatFor(param, layer[param]);
+          readout.textContent = formatFor(param, layer[param], specMap.get(param));
         }
       });
+      updateRepeatRows(card, layer);
     });
   }
 
